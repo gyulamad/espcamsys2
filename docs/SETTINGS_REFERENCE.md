@@ -215,7 +215,7 @@ Source: `Arduino/ESP32_CAM_TFLite_Person/settings_schema.h`. 97 settings: 88 wit
 
 ## Relay (nodejs/camera-relay)
 
-Source: `nodejs/camera-relay/lib/sysconfig.js` (see `tools/dump_relay_schema.js`). 55 settings: 52 with a default, 3 without.
+Source: `nodejs/camera-relay/lib/sysconfig.js` (see `tools/dump_relay_schema.js`). 56 settings: 53 with a default, 3 without.
 
 | Key | Label | Default | Tier | Apply | Category |
 | --- | --- | --- | --- | --- | --- |
@@ -223,6 +223,7 @@ Source: `nodejs/camera-relay/lib/sysconfig.js` (see `tools/dump_relay_schema.js`
 | `minFreeStorageMB` | Minimum free recording storage (MB) | `1024` | — | live | Recording |
 | `preRollSeconds` | Pre-roll (seconds) | `5` | — | reboot | Recording |
 | `preRollMaxBytes` | Pre-roll RAM cap per camera (bytes) | `8388608` | — | reboot | Recording |
+| `tmpRetentionHours` | Leftover recording temp folder window (hours) | `24` | — | live | Recording |
 | `personScanEnabled` | Person check (sort out recordings without a person) | `false` | — | live | Person check |
 | `personScanConfidence` | Person detection sensitivity (confidence threshold) | `0.4` | — | live | Person check |
 | `alarmSoundRecordStart` | Sound when a recording starts | `""` | — | live | Alarm sounds |

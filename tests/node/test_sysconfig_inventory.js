@@ -44,8 +44,8 @@ test('every row that is not a secret has a default, and a default is a value the
   for (const f of FIELDS.filter((x) => x.type === 'secret')) assertEqual(f.default, undefined, `${f.key}: a secret has no default`);
 });
 
-test('the number of rows: 23 that were already settings, 31 that came from config.js only or the environment only, and 1 added later', () => {
-  assertEqual(FIELDS.length, 55);
+test('the number of rows: 23 that were already settings, 31 that came from config.js only or the environment only, and 2 added later', () => {
+  assertEqual(FIELDS.length, 56);
 });
 
 // ── nothing is left outside the table ──
@@ -113,7 +113,7 @@ const ALREADY_SETTINGS = ['alarmRecordSeconds', 'minFreeStorageMB', 'preRollSeco
   'alarmSoundPersonDetectedBrowser', 'port', 'pushPort', 'camKey', 'controlKey', 'logFile', 'logMaxBytes', 'logKeepFiles', 'deviceSettingsDir',
   'firmwareDir', 'soundsDir', 'switchFile'];
 // Rows added after T6a: they did not exist before, so there is no "before" value to compare (tested on their own below).
-const ADDED_LATER = ['apacheErrorLog'];
+const ADDED_LATER = ['apacheErrorLog', 'tmpRetentionHours'];
 const BEFORE = {
   discoveryPort: 8082, detectorViewMinutes: 10, personScanAuto: true, personScanAction: 'move', personScanStride: 1,
   personScanTimeoutSeconds: 900, personScanPython: 'python3', personScanModel: 'models/person.onnx', personScanScript: 'tools/person_scan.py',
@@ -301,7 +301,7 @@ test('locked rows: sending back the value that is shown is not an error (a page 
 
 test('buildView: every row shows its tier and, unless it is a secret, its default; a choice shows its words', () => {
   const view = sc.buildView(full());
-  assertEqual(view.fields.length, 55);
+  assertEqual(view.fields.length, 56);
   for (const f of view.fields) {
     assertTrue(TIERS.includes(f.tier), f.key);
     if (f.type === 'secret') assertTrue(!('default' in f) && !('value' in f), `${f.key}: a secret shows neither`);

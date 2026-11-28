@@ -36,6 +36,7 @@ const discovery = require('./discovery');
 const detectorview = require('./detectorview');
 const lockout = require('./lockout');
 const logtail = require('./logtail');
+const tmpcleanup = require('./tmpcleanup');
 
 const MIB = 1024 * 1024;
 const TIERS = ['basic', 'advanced', 'expert'];
@@ -52,6 +53,8 @@ const FIELDS = [
     label: 'Pre-roll (seconds)', help: 'Footage from BEFORE the trigger that every recording starts with. 0 switches it off.' },
   { key: 'preRollMaxBytes', tier: 'advanced', type: 'int', min: 64 * 1024, max: 1024 * MIB, default: 8 * MIB, env: 'PREROLL_MAX_BYTES', group: 'Recording', restart: true,
     label: 'Pre-roll RAM cap per camera (bytes)', help: 'The buffer drops its oldest frames first when it reaches this size. Default 8 MiB = 8388608.' },
+  { key: 'tmpRetentionHours', tier: 'advanced', type: 'int', min: 0, max: 8760, default: tmpcleanup.DEFAULT_RETENTION_HOURS, env: 'TMP_RETENTION_HOURS', group: 'Recording', restart: false,
+    label: 'Leftover recording temp folder window (hours)', help: 'Every recording writes its frames into a temporary .tmp_... folder first and encodes them into a clip when it stops. A folder the recording flow never got to finish (the relay stopped or died mid-recording) is removed once it is older than this many hours — the sweep runs at boot and then hourly. A recording still in progress or being encoded is never touched, and a folder whose age cannot be worked out stays. Raw frames deliberately kept after a failed encode go the same way: copy them out before the window closes. 0 switches the cleanup off. Applies at once — no restart.' },
 
   { key: 'personScanEnabled', tier: 'basic', type: 'bool', default: personscan.DEFAULTS.enabled, config: ['personScan', 'enabled'], env: null, group: 'Person check', restart: false,
     label: 'Person check (sort out recordings without a person)', help: 'ON: every new recording is checked by the person detector, and a clip with nobody in it is moved to the archive (or deleted — personScan.action in config.js); the check can also be started by hand on a recording. OFF: nothing is checked or moved, and clips already waiting for their check are left alone. Needs the detector model installed first (MANUAL.md, "Sorting out footage without a person"); without it every check just reports an error and no clip is touched. Applies at once — no restart.' },

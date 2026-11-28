@@ -59,6 +59,7 @@ const { createNotifier } = require('./lib/notify');
 const { postRequest } = require('./lib/notify/httpspost');
 const detectionnotice = require('./lib/detectionnotice');
 const storagenotice = require('./lib/storagenotice');
+const tmpcleanup = require('./lib/tmpcleanup');
 
 // What the dashboard's settings page saved (ports, keys, pre-roll, log, folders) is laid
 // over config.js, so config.js itself never has to be rewritten. See lib/sysconfig.js.
@@ -404,6 +405,11 @@ function cameraDir(id) {
   return dir;
 }
 
+// The temp folders of recordings the flow is still responsible for: being written right now, or stopped and
+// waiting for the encode to decide between "removed" and "raw frames kept". runTempCleanup never touches a
+// folder on this list, however old it looks (see the sweep below).
+const tempDirsInUse = new Set();
+
 function startRecording(cam, id, seconds) {
   if (cam.recording) return null; // caller should call extendRecording() instead
 
@@ -414,6 +420,7 @@ function startRecording(cam, id, seconds) {
   const stamp = new Date(triggerTs).toISOString().replace(/[:.]/g, '-');
   const tempDir = path.join(dir, `.tmp_${stamp}`);
   fs.mkdirSync(tempDir, { recursive: true });
+  tempDirsInUse.add(tempDir); // from here until the folder is removed or deliberately kept (see runTempCleanup)
 
   // Snapshot the pre-roll and attach the live-frame listener in the same
   // synchronous step. JavaScript can't deliver a frame in between, so no
@@ -676,6 +683,7 @@ function finalizeRecording(rec) {
 }
 
 function removeTempDir(rec) {
+  tempDirsInUse.delete(rec.tempDir); // the flow is done with it: the folder is gone (or about to be)
   fs.rm(rec.tempDir, { recursive: true, force: true }, () => {});
 }
 
@@ -731,12 +739,16 @@ async function encodeRecording(rec) {
     clipsBeingEncoded.delete(outputPath);
     // Most likely ffmpeg isn't installed — see SETUP.md. Leave the raw
     // frames in place rather than deleting footage we can't otherwise recover.
+    // The folder is no longer ours (it keeps no in-memory claim): the leftover sweep may have it after the
+    // retention window, so whoever rescues the frames has that long (runTempCleanup below).
+    tempDirsInUse.delete(rec.tempDir);
     camLog('ERROR', rec.id, `ffmpeg failed to start (is it installed?): ${err.message} — raw frames kept at ${rec.tempDir}`);
   });
 
   ffmpeg.on('exit', (code) => {
     clipsBeingEncoded.delete(outputPath);
     if (code !== 0) {
+      tempDirsInUse.delete(rec.tempDir); // raw frames deliberately kept — after the retention window the sweep may have them
       camLog('ERROR', rec.id, `ffmpeg exited with code ${code} — raw frames kept at ${rec.tempDir}`);
       return;
     }
@@ -745,6 +757,49 @@ async function encodeRecording(rec) {
     if (scanCfg.enabled && scanCfg.auto) queueScan(rec.id, path.basename(outputPath), { notify: true });   // a fresh clip: a person in it is announced
   });
 }
+
+// ── Leftover recording temp folders (.tmp_…) ──
+// Every recording writes its frames into <camera>/.tmp_<moment>/ first and encodes them into an .mp4 when it
+// stops. The flow cleans up after itself — a finished clip's folder is removed, and a folder whose encode
+// failed is deliberately kept with its raw frames — but nothing cleans up after a recording the flow never
+// got to finish: the relay stopping or dying mid-recording (a crash, a power cut, a kill) leaves the
+// half-written folder on disk with nothing in memory to remember it. The dashboard's file counts and the
+// person check ignore `.tmp_` folders, so these sit invisible and eat the disk. This sweep removes the ones
+// nobody is using: a folder can only go when it is OLDER than tmpRetentionHours (a recording is minutes long,
+// so live work is never that old, and a failed encode's raw frames keep their grace period to be rescued)
+// AND not the temp folder of a recording still in progress or still being encoded (tempDirsInUse above).
+// A folder whose age cannot be worked out is never removed. Runs shortly after boot (a restart is exactly
+// when leftovers happen) and then hourly; 0 switches the sweep off. lib/tmpcleanup.js holds the rules, and
+// never throws — a failed removal is a WARN line, not a downed relay.
+const TMP_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+function runTempCleanup() {
+  const hours = relaySetting('tmpRetentionHours'); // read every pass: a saved change counts at once
+  if (!hours) return;
+  tmpcleanup.cleanupRecordingsRoot(RECORDINGS_DIR, {
+    fsp,
+    now: Date.now(),
+    retentionMs: hours * 60 * 60 * 1000,
+    protectedDirs: () => {
+      const busy = new Set(tempDirsInUse);
+      for (const id of Object.keys(cameras)) {
+        const cam = cameras[id];
+        if (cam && cam.recording) busy.add(cam.recording.tempDir);
+      }
+      return busy;
+    },
+  }).then((report) => {
+    for (const r of report) {
+      if (r.removed) {
+        const started = r.startMs != null ? new Date(r.startMs).toISOString() : 'an unknown moment';
+        camLog('INFO', r.camera, `removed the leftover recording temp folder ${r.name} (${r.files == null ? 'unknown number of' : r.files} frame file(s), the recording started ${started}) — it passed the ${hours}h leftover window, so its clip was never encoded`);
+      } else {
+        relayLog('WARN', `could not clean a leftover recording temp folder in ${r.camera}${r.name ? ` (${r.name})` : ''}: ${r.problem}`);
+      }
+    }
+  }).catch((err) => relayLog('WARN', `the leftover temp folder sweep failed: ${errorMessage(err)}`));
+}
+setTimeout(runTempCleanup, 2000).unref();
+setInterval(runTempCleanup, TMP_CLEANUP_INTERVAL_MS).unref();
 
 // Camera pushes a frame here
 // The camera key is checked BEFORE the body is read, like every other keyed route (/log, /ota, /device-settings):

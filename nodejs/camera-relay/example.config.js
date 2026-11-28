@@ -33,6 +33,13 @@ module.exports = {
   // Also editable on the dashboard's SETTINGS page (applies at once).
   // minFreeStorageMB: 1024,            // 0–1048576, default 1024
 
+  // Leftover recording temp folders: every recording writes its frames into a temporary .tmp_... folder first
+  // and encodes them into a clip when it stops; a folder the flow never got to finish (the relay stopped or
+  // died mid-recording) is removed once it is older than this many hours, at boot and then hourly. A recording
+  // still in progress is never touched; raw frames deliberately kept after a failed encode go after the same
+  // window. 0 switches the cleanup off. Also editable on the dashboard's SETTINGS page (applies at once).
+  // tmpRetentionHours: 24,             // 0–8760, default 24
+
   // Log file: what the cameras report (instead of printing to a serial port nobody can
   // see) plus what the relay observes — cameras connecting/dropping, recordings, errors
   // with stack traces. Plain text, `tail -f` friendly. All optional:

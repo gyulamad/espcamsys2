@@ -21,6 +21,7 @@ A **locked** row is shown but cannot be changed through the API: it decides whic
 | `minFreeStorageMB` | basic | int | `1024` | at once | `MIN_FREE_STORAGE_MB` | `minFreeStorageMB` |  |
 | `preRollSeconds` | basic | int | `5` | restart | `PREROLL_SECONDS` | `preRollSeconds` |  |
 | `preRollMaxBytes` | advanced | int | `8388608` | restart | `PREROLL_MAX_BYTES` | `preRollMaxBytes` |  |
+| `tmpRetentionHours` | advanced | int | `24` | at once | `TMP_RETENTION_HOURS` | `tmpRetentionHours` |  |
 
 ## Person check
 

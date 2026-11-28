@@ -709,6 +709,11 @@ fi
 #     against a current relay, an older relay (simulated) and no relay at all.
 #     Skips itself if php is missing. Override the ports with E2E_DASH_PORT /
 #     E2E_DASH_RELAY_PORT / E2E_DASH_PUSH_PORT / E2E_DASH_FAKE_PORT / E2E_DASH_DEAD_PORT.
+#   - tests/e2e/test_tmp_cleanup_e2e.js: a real relay removes a leftover
+#     .tmp_ recording temp folder (the boot sweep), keeps a young one and
+#     everything that is not a .tmp_ folder, dates a stamp-less folder by its
+#     mtime, names the removal in its log, and with tmpRetentionHours=0
+#     removes nothing. Override the ports with E2E_TMP_PORT / E2E_TMP_PUSH_PORT.
 #   - tests/e2e/test_preroll_e2e.js: a fake camera pushes frames over the
 #     real TCP protocol; checks that every recording starts with the
 #     pre-roll window (including in the encoded .mp4 when ffmpeg/ffprobe are
@@ -1316,6 +1321,15 @@ if ! command -v node >/dev/null 2>&1; then
     overall_status=1
 else
     run_node_e2e "$ROOT_DIR/tests/e2e/test_dashboard_counts_e2e.js"
+    [ $? -ne 0 ] && overall_status=1
+fi
+
+heading "End-to-end (leftover recording temp folder cleanup) test"
+if ! command -v node >/dev/null 2>&1; then
+    echo "FAIL: node not found on PATH"
+    overall_status=1
+else
+    run_node_e2e "$ROOT_DIR/tests/e2e/test_tmp_cleanup_e2e.js"
     [ $? -ne 0 ] && overall_status=1
 fi
 
