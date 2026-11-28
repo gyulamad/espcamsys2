@@ -46,6 +46,13 @@ function fakeServer(initial, options = {}) {
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
   async function fetch(url, init = {}) {
     const u = new URL(url, 'http://dash/');
+    // freespace.php (#193): answered from its own option, and NOT recorded in requests — the
+    // request-count assertions below pin the recordings.php traffic, which is what they have always
+    // pinned. No option (an older test bundle) answers 404, exactly like a page without the endpoint.
+    if (u.pathname === '/freespace.php') {
+      if (options.freeSpace === undefined) return reply(404, { error: 'no freespace in this test' });
+      return reply(200, options.freeSpace);
+    }
     const cam = u.searchParams.get('cam');
     const method = init.method || 'GET';
     requests.push({ method, cam, query: u.search, headers: init.headers || {} });
@@ -84,7 +91,7 @@ function fakeServer(initial, options = {}) {
     if (seen !== null) clips[cam].forEach((f) => { if (f.filename === seen) f.seen = true; });
     return reply(200, { ok: true });
   }
-  return { fetch, requests, clips, archive, posts: () => requests.filter((r) => r.method === 'POST') };
+  return { fetch, requests, clips, archive, setFreeSpace: (v) => { options.freeSpace = v; }, posts: () => requests.filter((r) => r.method === 'POST') };
 }
 
 function page() {
@@ -162,6 +169,34 @@ async function main() {
     check('download / delete selected start disabled', byId(doc, 'files-dl-selected-all').disabled && byId(doc, 'files-del-selected-all').disabled);
     check('the loaded hook hears of the list', same(events.loaded, [{ files: 4, failed: [] }]));
     check('a GET changes nothing on the server', server.posts().length === 0);
+  }
+
+  // ── the relay's free space in the header (#193) ──
+  {
+    const server = fakeServer(fleet(), { freeSpace: { known: true, freeMB: 12676 } });
+    const { doc, panel, view } = build(server);
+    await view.refresh();
+    const node = panel.querySelector('.files-freespace');
+    check('the header shows the relay\'s free space, read from freespace.php', node && node.text() === '\u{1F4BE} 12.4 GB free on the relay', node && node.text());
+    check('the figure sits in the header, next to the clip count', node && panel.querySelector('.files-panel-header').text().startsWith('4 recordings'), panel.querySelector('.files-panel-header').text());
+    server.setFreeSpace({ known: true, freeMB: 812 });
+    await view.refresh();
+    check('the next reload shows the new figure', panel.querySelector('.files-freespace').text() === '\u{1F4BE} 812 MB free on the relay', panel.querySelector('.files-freespace').text());
+    server.setFreeSpace({ known: false, freeMB: null });
+    await view.refresh();
+    check('when the relay cannot read its disk the header says so instead of a stale number', panel.querySelector('.files-freespace').text() === '\u{1F4BE} free space unknown', panel.querySelector('.files-freespace').text());
+  }
+  {
+    // no freespace answer at all (an older page bundle, or the endpoint down): the span stays empty —
+    // nothing shows, nothing jumps, the header keeps its count.
+    const server = fakeServer(fleet());
+    const { panel, view } = build(server);
+    await view.refresh();
+    const node = panel.querySelector('.files-freespace');
+    check('without an answer the free-space span stays empty', node && node.text() === '', node && node.text());
+    check('…and the header still counts the clips', panel.querySelector('.files-panel-header').text().startsWith('4 recordings'));
+    check('…and no free-space fetch is recorded among the recordings.php requests',
+      server.requests.every((r) => r.cam !== null), show(server.requests.filter((r) => r.cam === null)));
   }
 
   // ── one camera's panel ──

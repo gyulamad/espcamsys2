@@ -268,6 +268,26 @@ class CamLogic
         return ['low' => true, 'freeMB' => $freeMB, 'message' => self::storageWarningMessage($freeMB)];
     }
 
+    // The free-space number the file lists' headers show (#193), from the same relay answer (GET /storage)
+    // that the low-storage warning reads: PHP is the trust boundary, so nothing but a plain flag and a
+    // whole number goes on. Unlike the warning this answers every time, whatever the minimum is set to:
+    //   known => true, freeMB         when the relay could read the disk (freeMB a whole number >= 0)
+    //   known => false, freeMB null   in every other case: the relay could not say (diskspace answers
+    //                                 known:false), or an answer that is not what the relay sends
+    //                                 (an error body, junk) — a header never invents a number.
+    // The low flag, the minimum and any text the relay sends along are dropped: not this header's business.
+    public static function sanitizeFreeSpace($decoded): array
+    {
+        if (!is_array($decoded) || ($decoded['known'] ?? null) !== true) {
+            return ['known' => false, 'freeMB' => null];
+        }
+        $freeMB = $decoded['freeMB'] ?? null;
+        if (!is_int($freeMB) || $freeMB < 0) {
+            return ['known' => false, 'freeMB' => null];
+        }
+        return ['known' => true, 'freeMB' => $freeMB];
+    }
+
     // The most devices SETUP_MODE warning names; a longer list says "and N more" (the banner must stay readable).
     const SETUP_MODE_MAX_DEVICES = 20;
 

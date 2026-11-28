@@ -182,6 +182,23 @@ test('thumbUrl names the camera and the clip, encoded', () => {
   assertEqual(list.thumbUrl('cam 1', 'a b.mp4'), 'recordings.php?cam=cam%201&thumb=a%20b.mp4');
 });
 
+// ── formatFreeSpaceMB (#193: the file lists' header figure) ──────────────
+
+test('formatFreeSpaceMB shows MB as they are and GB with one decimal from a gigabyte up', () => {
+  assertEqual(list.formatFreeSpaceMB(0), '0 MB');
+  assertEqual(list.formatFreeSpaceMB(812), '812 MB');
+  assertEqual(list.formatFreeSpaceMB(1023), '1023 MB');
+  assertEqual(list.formatFreeSpaceMB(1024), '1.0 GB');
+  assertEqual(list.formatFreeSpaceMB(12676), '12.4 GB');
+  assertEqual(list.formatFreeSpaceMB(1024 * 1024), '1024.0 GB');
+});
+
+test('formatFreeSpaceMB has nothing to say about values that are not a whole amount of megabytes', () => {
+  for (const bad of [-1, -0.5, NaN, Infinity, 'ten', null, undefined]) {
+    assertEqual(list.formatFreeSpaceMB(bad), null, String(bad));
+  }
+});
+
 // ── parsePlayRequest (a link that opens the page on a clip) ──
 
 test('parsePlayRequest reads cam and play from the address', () => {

@@ -138,6 +138,34 @@
     return (n / 1024 / 1024).toFixed(1) + ' MB';
   }
 
+  // #193: how the file lists' header shows the relay's free recording space, from the whole number of MB
+  // the relay reports. Under a gigabyte the MB count is shown as it is; from a gigabyte up one decimal is
+  // enough ("12676 MB" reads worse than "12.4 GB", and a whole-GB count would lose the fraction). The
+  // relay's number is data, never markup — the caller sets it with textContent only. Anything the caller
+  // has no reason to show (a negative, not a number) is null, not a made-up string.
+  function formatFreeSpaceMB(mb) {
+    if (!Number.isFinite(mb) || mb < 0) return null;
+    if (mb < 1024) return Math.floor(mb) + ' MB';
+    return (mb / 1024).toFixed(1) + ' GB';
+  }
+
+  // #193: the relay's free recording space, for the lists' header (freespace.php answers
+  // { known, freeMB } — the same /storage answer the low-storage warning reads, but without the minimum).
+  // Null when the endpoint does not answer or answers junk: the header keeps what it shows and says
+  // nothing — a number that cannot be read must not become an error box on a page whose actual job is
+  // the footage list.
+  async function fetchFreeSpace(fetchFn) {
+    try {
+      const res = await fetchFn('freespace.php', { credentials: 'same-origin', cache: 'no-store' });
+      if (!res || !res.ok) return null;
+      const d = await res.json();
+      if (!d || typeof d.known !== 'boolean') return null;
+      return { known: d.known, freeMB: typeof d.freeMB === 'number' && Number.isFinite(d.freeMB) ? d.freeMB : null };
+    } catch (e) {
+      return null;
+    }
+  }
+
   function plural(n, word) {
     return `${n} ${word}${n === 1 ? '' : 's'}`;
   }
@@ -542,9 +570,22 @@
     const empty = (text) => h('div', { className: 'files-empty', textContent: text });
 
     // The header: the clip count (when there are clips) and the buttons that act on the whole list.
+    // #193: the relay's free recording space at the top of the list, right after the count (or alone when
+    // no clip is loaded yet). Before the first answer (or when freespace.php did not answer) it is an
+    // empty span: nothing shows, nothing jumps. When the relay says it cannot read the disk, the header
+    // says THAT instead of a number — an honest "unknown" beats a stale figure.
+    let freeSpace = null;   // { known, freeMB } from the last refresh that got an answer; null before it
+    function freeSpaceNode() {
+      const text = !freeSpace ? ''
+        : freeSpace.known ? '\u{1F4BE} ' + formatFreeSpaceMB(freeSpace.freeMB) + ' free on the relay'
+        : '\u{1F4BE} free space unknown';
+      return h('span', { className: 'files-freespace', textContent: text,
+                         title: 'Free space on the relay that holds the recordings' });
+    }
     function header(fileCount, archiveTotal) {
       return h('div', { className: 'files-panel-header' },
         h('span', { textContent: fileCount > 0 ? plural(fileCount, 'recording') : '' }),
+        freeSpaceNode(),
         ...(fileCount > 0 ? [h('button', { className: 'cam-btn', id: elId('sort-all'), textContent: '🧑 SORT OUT ALL', onclick: busyClick(sortOutAll) })] : []),
         ...(archiveTotal > 0 ? [h('button', { className: 'cam-btn', id: elId('browse-archive'), title: 'Look at the archived recordings and put back the ones you want to keep',
                                              textContent: archiveOpen ? '📂 HIDE ARCHIVE' : '📂 BROWSE ARCHIVE', onclick: busyClick(toggleArchive) })] : []),
@@ -561,13 +602,18 @@
     let lastDrawn = null;
     async function refresh() {
       try {
-        const [{ files, failed }, archiveTotal] = await Promise.all([loadCameras(cams, fetchFn), loadArchiveTotal(cams, fetchFn)]);
+        const [{ files, failed }, archiveTotal, free] = await Promise.all([
+          loadCameras(cams, fetchFn),
+          loadArchiveTotal(cams, fetchFn),
+          fetchFreeSpace(fetchFn),   // #193: the relay's free recording space, next to the clip count
+        ]);
         if (archiveTotal === 0) archiveOpen = false;   // nothing left to browse (restored or deleted)
         const archived = archiveOpen ? await loadCameras(cams, fetchFn, fetchArchiveFiles) : null;
         const archiveNodes = archived ? [archiveSection(archived)] : [];
         hooks.loaded(files, failed);
         schedulePoll(files);
-        const signature = JSON.stringify([files, failed, archiveTotal, archiveOpen, archived]);
+        if (free) freeSpace = free;   // an unanswered ask keeps what the header shows (the last known figure)
+        const signature = JSON.stringify([files, failed, archiveTotal, archiveOpen, archived, freeSpace]);
         if (signature === lastDrawn) return;
         lastDrawn = signature;
         if (cams.length > 0 && failed.length === cams.length) {   // every camera failed (no cameras is just an empty list)
@@ -597,6 +643,7 @@
     create, parsePlayRequest, loadCameras, fetchCameraFiles, post, recordedAtMs, sortNewestFirst, tagFiles, mergeResults,
     fetchArchiveCount, fetchArchiveFiles, loadArchiveTotal, ARCHIVE_HINT, archiveListUrl, archivePlayUrl, archiveDownloadUrl,
     recordingUrl, downloadUrl, playUrl, archiveUrl, thumbUrl, showPicture, scanOf, scanLabel, hasPendingScan, formatBytes, h,
+    formatFreeSpaceMB, fetchFreeSpace,
   });
 
   root.CamRecordingsList = api;

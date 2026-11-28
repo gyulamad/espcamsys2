@@ -1542,6 +1542,25 @@ camtest_test('sanitizeStorageStatus: text the relay sends along is never passed 
     camtest_assert_true(strpos($r['message'], '<') === false && strpos($r['message'], '/home/pi') === false, $r['message']);
 });
 
+// ── #193: the free-space figure the file lists' headers show ──
+
+camtest_test('sanitizeFreeSpace passes the relay\'s known disk figure on as a plain number', function () {
+    camtest_assert_equal(CamLogic::sanitizeFreeSpace(['known' => true, 'freeMB' => 12676, 'minFreeMB' => 1024, 'low' => false]), ['known' => true, 'freeMB' => 12676]);
+    camtest_assert_equal(CamLogic::sanitizeFreeSpace(['known' => true, 'freeMB' => 0]), ['known' => true, 'freeMB' => 0]);
+    camtest_assert_equal(CamLogic::sanitizeFreeSpace(['known' => true, 'freeMB' => 12676, 'low' => true, 'message' => 'ignored here']), ['known' => true, 'freeMB' => 12676]);
+});
+
+camtest_test('sanitizeFreeSpace: a disk the relay cannot read stays unknown, never a made-up number', function () {
+    foreach ([
+        null, 'known', 7, [], ['error' => 'missing or wrong control key'],
+        ['known' => false, 'freeMB' => 10], ['known' => 'true', 'freeMB' => 10], ['known' => 1, 'freeMB' => 10],
+        ['known' => true], ['known' => true, 'freeMB' => '10'], ['known' => true, 'freeMB' => 10.5],
+        ['known' => true, 'freeMB' => -1], ['known' => true, 'freeMB' => null], ['known' => true, 'freeMB' => [10]],
+    ] as $answer) {
+        camtest_assert_equal(CamLogic::sanitizeFreeSpace($answer), ['known' => false, 'freeMB' => null], json_encode($answer));
+    }
+});
+
 // ── F-09: the dashboard must not set file or folder paths on the relay ─
 
 camtest_test('splitSettingsValues passes every allowed relay setting on, and the dashboard\'s own to the dashboard', function () {

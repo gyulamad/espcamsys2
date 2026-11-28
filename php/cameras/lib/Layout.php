@@ -46,6 +46,10 @@ class CamLayout
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding-bottom: 4px; margin-bottom: 2px; border-bottom: 1px solid var(--border);
   }
+  /* #193: the relay's free recording space, at the top of every footage list's header (the ALL FILES page
+     and each camera's FILES panel). The accent colour makes it readable at a glance next to the count;
+     flex-shrink keeps the figure whole instead of letting the header squeeze it away. */
+  .files-freespace { color: var(--accent); flex-shrink: 0; }
   /* The archive's own list (what the person check sorted out), set apart from the recordings above it. */
   .files-archive { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 8px; border-left: 2px solid var(--border); }
   .files-archive-title { color: var(--accent); }
