@@ -64,7 +64,14 @@ async function main() {
 
   // opening
   await api.toggleRecordingsPanel('cam1');
-  check('opening a panel loads that camera\'s list, and only that camera\'s', requests.join() === 'GET recordings.php?cam=cam1,GET recordings.php?cam=cam1&archive=1' || requests.join() === 'GET recordings.php?cam=cam1&archive=1,GET recordings.php?cam=cam1', requests.join(','));
+  // Release composition of #193: the free-space header figure rides every
+  // list load, so opening a panel also asks freespace.php once. That fetch
+  // is not a camera list - the camera-scoped pin below keeps its original
+  // shape on the recordings.php requests, and the freespace ask is pinned
+  // on its own line.
+  const recordingRequests = requests.filter((r) => r.indexOf('GET recordings.php') === 0);
+  check('opening a panel loads that camera\'s list, and only that camera\'s', recordingRequests.join() === 'GET recordings.php?cam=cam1,GET recordings.php?cam=cam1&archive=1' || recordingRequests.join() === 'GET recordings.php?cam=cam1&archive=1,GET recordings.php?cam=cam1', requests.join(','));
+  check('…and #193\'s free-space figure is fetched once on the same load', requests.filter((r) => r.indexOf('GET freespace.php') === 0).length === 1, requests.join(','));
   check('…without closing the live pictures: the list asks nothing of the page but the FILES count', !/withPaused|holdForDownload|playersChanged|LiveViewPaused|PlayerHold/.test(m[1]));
   check('…and draws the clip without a camera name (it is one camera)', panel1.querySelectorAll('.files-name').map((e) => e.text()).join() === clip && panel1.querySelectorAll('.files-cam').length === 0);
   check('…with this camera\'s own button ids', !!doc.getElementById('files-sel-all-cam1') && !!doc.getElementById('files-del-selected-cam1'));
