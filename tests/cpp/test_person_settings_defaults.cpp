@@ -116,6 +116,7 @@ TEST(an_old_flash_with_only_the_identity_loads_with_the_template_values) {
     TEST_ASSERT(s.motionArea == person_scene::MotionArea(0, 0, 96, 96), "the whole picture watched");
     TEST_ASSERT(s.motionEmaLength == 0, "auto-calibration off");
     TEST_ASSERT(!s.motionMap, "MOTION_MAP defaults to off: the messages stay as they were");
+    TEST_ASSERT(s.sceneSampleStep == 10, "SAMPLE_STEP defaults to the raster the code always used");
     TEST_ASSERT(s.streamMaxFps == 10 && s.streamJpegQuality == 80 && s.streamWriteTimeoutSec == 3, "stream tuning");
     TEST_ASSERT(s.announceHeartbeatSec == 600 && s.announceRetrySec == 30, "announce timing");
     TEST_ASSERT(flash.m.size() == 6, "loading stored nothing");
@@ -128,6 +129,7 @@ TEST(the_former_constants_are_the_defaults_of_the_new_keys) {
     std::string err;
     TEST_ASSERT(loadPersonSettings(flash, s, err), ("loads: " + err).c_str());
     TEST_ASSERT(s.darkHysteresis == 5, "DARK_HYSTERESIS was 5");
+    TEST_ASSERT(s.sceneSampleStep == 10, "scene_logic.h's SAMPLE_STEP was 10");
     TEST_ASSERT(s.scoreFreshMs == 1500, "SCORE_FRESH_MS was 1500");
     TEST_ASSERT(s.motionClipFactor == 2.0, "CLIP_FACTOR was 2.0");
     TEST_ASSERT(s.streamConnectTimeoutMs == 4000, "UplinkConfig.connectTimeoutMs was 4000");
@@ -144,12 +146,14 @@ TEST(a_stored_value_wins_over_the_default_when_loading) {
     flash.set("STREAM_MAX_FPS", "5");
     flash.set("MOTION_CLIP", "3.5");
     flash.set("MOTION_MAP", "1");
+    flash.set("SAMPLE_STEP", "4");
     PersonSettings s;
     std::string err;
     TEST_ASSERT(loadPersonSettings(flash, s, err), ("loads: " + err).c_str());
     TEST_ASSERT(s.darkThreshold == 20 && s.streamMaxFps == 5, "stored values used");
     TEST_ASSERT(s.motionClipFactor == 3.5, "a stored float is used as typed");
     TEST_ASSERT(s.motionMap, "a stored MOTION_MAP=1 is used as typed");
+    TEST_ASSERT(s.sceneSampleStep == 4, "a stored raster step is used as typed");
 }
 
 TEST(a_damaged_stored_value_is_still_reported_not_hidden_by_the_default) {

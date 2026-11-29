@@ -111,7 +111,7 @@ Source: `Arduino/ESP32_CAM_Recorder/settings_schema.h`. 91 settings: 79 with a d
 
 ## Detector (ESP32_CAM_TFLite_Person)
 
-Source: `Arduino/ESP32_CAM_TFLite_Person/settings_schema.h`. 97 settings: 88 with a default, 9 without.
+Source: `Arduino/ESP32_CAM_TFLite_Person/settings_schema.h`. 98 settings: 89 with a default, 9 without.
 
 | Key | Label | Default | Tier | Apply | Category |
 | --- | --- | --- | --- | --- | --- |
@@ -122,6 +122,7 @@ Source: `Arduino/ESP32_CAM_TFLite_Person/settings_schema.h`. 97 settings: 88 wit
 | `DARK_THRESH` | Darkness threshold (0 = off) | `40` | basic | live | Detection |
 | `MOTION_THRESH` | Motion threshold (0 = off) | `300` | basic | live | Detection |
 | `MOTION_HOLD_S` | Detection hold after motion (s) | `10` | basic | live | Detection |
+| `SAMPLE_STEP` | Sensing raster step (pixels) | `10` | advanced | live | Detection |
 | `MOTION_X0` | Motion area left edge | `0` | basic | live | Detection |
 | `MOTION_Y0` | Motion area top edge | `0` | basic | live | Detection |
 | `MOTION_X1` | Motion area right edge | `96` | basic | live | Detection |

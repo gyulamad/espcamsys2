@@ -352,7 +352,8 @@ person_scene::SceneGate g_gate;
 std::vector<uint8_t> g_motionMapCells;
 
 // Hands the DARK_THRESH / MOTION_THRESH / MOTION_HOLD_S / MOTION_EMA_LEN / MOTION_EMA_PCT / MOTION_CLIP /
-// DARK_HYST settings to the gate and the motion area (MOTION_X0 / Y0 / X1 / Y1) to the sampler.
+// DARK_HYST settings to the gate, the sensing raster's step (SAMPLE_STEP, #202) and the motion area
+// (MOTION_X0 / Y0 / X1 / Y1) to the sampler.
 void configureScene()
 {
     person_scene::SceneConfig scene;
@@ -365,6 +366,14 @@ void configureScene()
     scene.motionClipFactor = g_cfg.motionClipFactor;
     g_gate.configure(scene);
 
+    // The raster's step first (#202): the motion area below is judged against the step in force -
+    // an area that was usable at 10 can be too small for a coarser raster (the settings rule
+    // refuses that set, this is the sampler's own second line of defence).
+    if (!g_sampler.setStep(g_cfg.sceneSampleStep))
+    {
+        // Not reachable: the settings bounds keep the step at 1..96. The sampler keeps its step.
+        RLOG_WARN("sensing raster step %d is not usable: keeping %d px", g_cfg.sceneSampleStep, g_sampler.cellStep());
+    }
     if (!g_sampler.setMotionArea(g_cfg.motionArea))
     {
         // Not reachable: the settings rule refuses such an area. The sampler keeps the whole picture.
@@ -1888,10 +1897,11 @@ void logBootInfo()
         g_cfg.motionArea.x0, g_cfg.motionArea.y0, g_cfg.motionArea.x1, g_cfg.motionArea.y1
     );
     RLOG_INFO(
-        "settings: motion EMA %u frames +%u%%, motion map %s",
+        "settings: motion EMA %u frames +%u%%, motion map %s, raster every %d px",
         (unsigned)g_cfg.motionEmaLength,
         (unsigned)g_cfg.motionEmaPercent,
-        g_cfg.motionMap ? "on" : "off"
+        g_cfg.motionMap ? "on" : "off",
+        g_cfg.sceneSampleStep
     );
 
     RLOG_INFO(
@@ -1998,6 +2008,14 @@ void setup()
     Serial.printf(
         "Motion area: %d,%d - %d,%d (left, top - right, bottom; whole picture = 0,0 - %d,%d)\n",
         g_cfg.motionArea.x0, g_cfg.motionArea.y0, g_cfg.motionArea.x1, g_cfg.motionArea.y1,
+        IMAGE_WIDTH, IMAGE_HEIGHT
+    );
+
+    Serial.printf(
+        "Sensing raster: every %d px in both directions (%d samples on the %dx%d picture; SAMPLE_STEP, smaller = denser)\n",
+        g_cfg.sceneSampleStep,
+        ((IMAGE_WIDTH + g_cfg.sceneSampleStep - 1) / g_cfg.sceneSampleStep) *
+        ((IMAGE_HEIGHT + g_cfg.sceneSampleStep - 1) / g_cfg.sceneSampleStep),
         IMAGE_WIDTH, IMAGE_HEIGHT
     );
 

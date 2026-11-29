@@ -107,6 +107,70 @@ TEST(a_degenerate_sampler_does_not_crash) {
     TEST_ASSERT(!mapped.hasPrevious, "and has no previous frame");
 }
 
+// ── the raster's step (#202) ────────────────────────────────────────────
+//
+// The sensing raster's density is a setting (SAMPLE_STEP): the sampler can be
+// re-stepped after construction, the motion area is judged against the step in
+// force, and a step change drops the previous frame's samples - they were
+// taken on another grid, and comparing two grids invents motion.
+
+TEST(a_custom_step_changes_the_grid_the_sampler_walks) {
+    SceneSampler fine(W, H, 4);
+    TEST_ASSERT_EQ((int)fine.sampleCount(), 24 * 24, "x = 0,4..92 and y = 0,4..92");
+    TEST_ASSERT_EQ((int)fine.cellStep(), 4, "the motion map's cells follow");
+    TEST_ASSERT_EQ((int)fine.cellCols(), 24, "24 cells across");
+    TEST_ASSERT_EQ((int)fine.cellRows(), 24, "and 24 down");
+    SceneSampler coarse(W, H, 48);
+    TEST_ASSERT_EQ((int)coarse.sampleCount(), 2 * 2, "x = 0,48 and y = 0,48");
+}
+
+TEST(a_denser_raster_reads_a_thin_stripe_the_10_pixel_raster_misses) {
+    // The reason the density is a setting: a 4-pixel-high bright stripe lies
+    // between two sample rows of the 10-pixel raster (rows at y = 0,10..90),
+    // so it moves nothing there; the 4-pixel raster walks through it
+    // (rows at y = 0,4..92, and y = 92 is inside the stripe).
+    std::vector<uint8_t> f = frame(100);
+    for (int x = 0; x < W; ++x) for (int y = 92; y < 96; ++y) f[y * W + x] = 250;
+    SceneSampler s(W, H);
+    s.analyze(frame(100).data());
+    TEST_ASSERT_EQ((int)s.analyze(f.data()).motion, 0, "no sample pixel inside the stripe");
+    SceneSampler fine(W, H, 4);
+    fine.analyze(frame(100).data());
+    TEST_ASSERT((int)fine.analyze(f.data()).motion > 0, "the dense raster walks the stripe");
+}
+
+TEST(brightness_and_motion_stay_honest_on_a_custom_step) {
+    SceneSampler s(W, H, 48);
+    TEST_ASSERT_EQ(s.analyze(frame(77).data()).brightness, 77, "the average of the 4 samples");
+    s.analyze(frame(100).data());
+    TEST_ASSERT_EQ((int)s.analyze(frame(105).data()).motion, 20, "+5 on 4 samples");
+}
+
+TEST(setstep_resets_the_previous_frame_instead_of_comparing_two_grids) {
+    SceneSampler s(W, H);
+    s.analyze(frame(100).data());
+    TEST_ASSERT(s.setStep(4), "a valid step is taken");
+    TEST_ASSERT_EQ((int)s.cellStep(), 4, "the grid follows");
+    SceneReading r = s.analyze(frame(200).data());
+    TEST_ASSERT(!r.hasPrevious, "the old samples are gone: the next frame is a first frame");
+    TEST_ASSERT_EQ((int)r.motion, 0, "no motion invented from two different rasters");
+    TEST_ASSERT_EQ((int)s.analyze(frame(205).data()).motion, 5 * 24 * 24, "then the new grid compares normally");
+}
+
+TEST(setstep_refuses_a_step_below_one_and_keeps_the_old_one) {
+    SceneSampler s(W, H);
+    TEST_ASSERT(!s.setStep(0) && !s.setStep(-3), "not a step");
+    TEST_ASSERT_EQ((int)s.cellStep(), 10, "the old step stays");
+}
+
+TEST(setstep_to_the_same_step_keeps_the_previous_frame) {
+    SceneSampler s(W, H);
+    s.analyze(frame(100).data());
+    TEST_ASSERT(s.setStep(10), "the same step is a no-op");
+    SceneReading r = s.analyze(frame(100).data());
+    TEST_ASSERT(r.hasPrevious, "the previous frame survives a same-step set");
+}
+
 // ── the motion map (#169) ───────────────────────────────────────────────
 //
 // The same walk that sums the motion can collect ONE byte per raster cell: the
@@ -215,6 +279,20 @@ TEST(a_motion_area_must_lie_inside_the_picture_and_be_at_least_one_sample_step_w
     TEST_ASSERT(!motionAreaUsable(MotionArea(50, 0, 40, 96), W, H, err), "right edge left of the left edge");
     TEST_ASSERT(!motionAreaUsable(MotionArea(40, 40, 40, 96), W, H, err), "nothing in it at all");
     TEST_ASSERT(!motionAreaUsable(MotionArea(0, 0, 96, 96), 50, 50, err), "judged against the picture it is given");
+}
+
+TEST(the_motion_area_is_judged_against_the_rasters_current_step) {
+    // #202: the raster's density is a setting, so the minimum size follows the
+    // step in force, not the constant.
+    std::string err;
+    TEST_ASSERT(motionAreaUsable(MotionArea(0, 0, 96, 96), W, H, err, 40), "the whole picture holds a 40-pixel raster");
+    TEST_ASSERT(motionAreaUsable(MotionArea(0, 0, 40, 40), W, H, err, 40), "exactly the step wide: the smallest allowed");
+    TEST_ASSERT(!motionAreaUsable(MotionArea(0, 0, 20, 20), W, H, err, 40) && has(err, "at least 40 pixels"), "a coarse raster needs a bigger area, the message names the step");
+    TEST_ASSERT(motionAreaUsable(MotionArea(0, 0, 20, 20), W, H, err, 4), "the same area is fine on a dense raster");
+    SceneSampler s(W, H);
+    TEST_ASSERT(s.setStep(40), "a coarse raster is set");
+    TEST_ASSERT(!s.setMotionArea(MotionArea(0, 0, 20, 20)), "the sampler judges the area against its own step");
+    TEST_ASSERT(s.setMotionArea(MotionArea(0, 0, 40, 40)), "and takes it once the area fits");
 }
 
 TEST(every_usable_motion_area_contains_at_least_one_sample_pixel) {
@@ -655,7 +733,14 @@ int main() {
 
     RUN_TEST(the_motion_area_is_the_whole_picture_until_one_is_set);
     RUN_TEST(a_motion_area_must_lie_inside_the_picture_and_be_at_least_one_sample_step_wide_and_high);
+    RUN_TEST(the_motion_area_is_judged_against_the_rasters_current_step);
     RUN_TEST(every_usable_motion_area_contains_at_least_one_sample_pixel);
+    RUN_TEST(a_custom_step_changes_the_grid_the_sampler_walks);
+    RUN_TEST(a_denser_raster_reads_a_thin_stripe_the_10_pixel_raster_misses);
+    RUN_TEST(brightness_and_motion_stay_honest_on_a_custom_step);
+    RUN_TEST(setstep_resets_the_previous_frame_instead_of_comparing_two_grids);
+    RUN_TEST(setstep_refuses_a_step_below_one_and_keeps_the_old_one);
+    RUN_TEST(setstep_to_the_same_step_keeps_the_previous_frame);
     RUN_TEST(only_sample_pixels_inside_the_motion_area_add_to_the_motion_reading);
     RUN_TEST(motion_outside_the_motion_area_is_ignored);
     RUN_TEST(the_left_and_top_edges_are_inside_the_area_and_the_right_and_bottom_edges_are_outside);

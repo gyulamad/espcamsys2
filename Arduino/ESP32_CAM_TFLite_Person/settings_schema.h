@@ -22,6 +22,9 @@
 // MOTION_THRESH as before) and, only while that is not 0, MOTION_EMA_PCT.
 // New with the motion map (#169): MOTION_MAP (0 = off, the default - the uplink messages stay
 // byte-for-byte what they were, which is the backward compatibility the feature rides on).
+// New with the sensing raster (#202): SAMPLE_STEP - the darkness and motion checks sample every
+// Nth pixel (scene_logic.h's raster), and the raster's density is a setting so it can be tuned
+// per board for sensor calibration. The default is the value the code hard-coded before.
 //
 // Settings that used to be fixed in the code have a default (PERSON_META below): a board
 // that has none stored uses it. The defaults of the detection settings are the values the
@@ -94,7 +97,9 @@ inline bool personThresholdsConsistent(const IValues& v, std::string& err) {
 }
 
 // The four MOTION_* numbers together must make a usable motion area: inside the picture and big enough
-// that a sample pixel falls in it (person_scene::motionAreaUsable). Each number is also range-checked on
+// that a sample pixel falls in it (person_scene::motionAreaUsable) at the raster's step - the
+// SAMPLE_STEP setting (#202), or its default while that is missing or malformed (it is reported on
+// its own). Each number is also range-checked on
 // its own, so this only judges them as a set - and, like the threshold rule, only once all four are
 // known and are numbers (a missing or malformed one is reported on its own).
 inline bool personMotionAreaConsistent(const IValues& v, std::string& err) {
@@ -104,9 +109,18 @@ inline bool personMotionAreaConsistent(const IValues& v, std::string& err) {
         std::string text;
         if (!v.get(names[i], text) || !parseInt(text, n[i])) return true;
     }
+    // The raster's step joins the judgement (#202): a coarser SAMPLE_STEP can make a stored area
+    // unusable (an area of 20x20 cannot hold a sample of a 40-pixel raster), so the set is judged
+    // at the step the values carry - the stored one when the change does not touch it, the new one
+    // when both arrive in one line. A step that is missing, malformed or out of its bounds falls
+    // back to the default: the key's own check reports it, this rule still judges honestly.
+    long long step = person_scene::SAMPLE_STEP;
+    std::string stepText;
+    if (v.get("SAMPLE_STEP", stepText) && parseInt(stepText, step) &&
+        (step < 1 || step > person_scene::FRAME_SIZE)) step = person_scene::SAMPLE_STEP;
     person_scene::MotionArea area(static_cast<int>(n[0]), static_cast<int>(n[1]), static_cast<int>(n[2]), static_cast<int>(n[3]));
     std::string why;
-    if (person_scene::motionAreaUsable(area, person_scene::FRAME_SIZE, person_scene::FRAME_SIZE, why)) return true;
+    if (person_scene::motionAreaUsable(area, person_scene::FRAME_SIZE, person_scene::FRAME_SIZE, why, static_cast<int>(step))) return true;
     err = "MOTION_X0/Y0/X1/Y1 (" + numText(static_cast<double>(n[0])) + "," + numText(static_cast<double>(n[1])) + "," +
           numText(static_cast<double>(n[2])) + "," + numText(static_cast<double>(n[3])) + "): " + why +
           " - send all four in one line to change them together";
@@ -168,14 +182,17 @@ static const KeyDef PERSON_KEYS[] = {
     { "MOTION_HOLD_S", Kind::Int,       0,    3600,    Cond::Always,     nullptr,          nullptr,
       "seconds detection stays on after the last motion (a person standing still stays detected anyway); 0 = only while moving" },
 
+    { "SAMPLE_STEP",   Kind::Int,       1,    person_scene::FRAME_SIZE, Cond::Always, nullptr,       nullptr,
+      "sensing raster density, for calibration: the darkness and motion checks sample every Nth pixel in both directions (10 = the 10x10 raster, 100 samples on the 96x96 picture; smaller = denser and finer, bigger = coarser and cheaper); the motion area must stay at least this many pixels wide and high" },
+
     { "MOTION_X0",     Kind::Int,       0,    person_scene::FRAME_SIZE, Cond::Always, nullptr,        nullptr,
       "motion area, left edge in pixels of the 96x96 picture (0 = the picture's left edge); only what lies inside the area counts as motion" },
     { "MOTION_Y0",     Kind::Int,       0,    person_scene::FRAME_SIZE, Cond::Always, nullptr,        nullptr,
       "motion area, top edge in pixels (0 = the picture's top edge)" },
     { "MOTION_X1",     Kind::Int,       0,    person_scene::FRAME_SIZE, Cond::Always, nullptr,        nullptr,
-      "motion area, right edge in pixels, first column outside the area (96 = the picture's right edge); at least 10 more than MOTION_X0" },
+      "motion area, right edge in pixels, first column outside the area (96 = the picture's right edge); at least the raster step (SAMPLE_STEP, 10 by default) more than MOTION_X0" },
     { "MOTION_Y1",     Kind::Int,       0,    person_scene::FRAME_SIZE, Cond::Always, nullptr,        nullptr,
-      "motion area, bottom edge in pixels, first row outside the area (96 = the picture's bottom edge); at least 10 more than MOTION_Y0" },
+      "motion area, bottom edge in pixels, first row outside the area (96 = the picture's bottom edge); at least the raster step (SAMPLE_STEP, 10 by default) more than MOTION_Y0" },
 
     { "MOTION_EMA_LEN", Kind::Int,      0,    person_scene::MAX_MOTION_EMA_LEN, Cond::Always, nullptr,  nullptr,
       "motion auto-calibration: the motion threshold follows a moving average of the motion over this many frames (a few minutes' worth), so wind and rain raise it; MOTION_THRESH stays its lowest value; 0 = off, the threshold stays fixed" },
@@ -408,6 +425,7 @@ static const KeyMeta PERSON_META[] = {
     { "MOTION_EMA_PCT",  nullptr, "Auto-calibration margin (%)",          "Detection",      Tier::Advanced, Apply::Live },
     { "MOTION_CLIP",     "2.0",   "Motion spike clip factor",             "Detection",      Tier::Expert,   Apply::Live },
     { "MOTION_MAP",      "0",     "Motion map on the dashboard",          "Detection",      Tier::Advanced, Apply::Live },
+    { "SAMPLE_STEP",     "10",    "Sensing raster step (pixels)",         "Detection",      Tier::Advanced, Apply::Live },
     { "SCORE_FRESH_MS",  "1500",  "Detection score stays fresh for (ms)", "Detection",      Tier::Advanced, Apply::Live },
     { "CAM_VFLIP",       "0",     "Flip the picture upside down",         "Detection",      Tier::Basic,    Apply::Reboot },
     { "CAM_HMIRROR",     "0",     "Mirror the picture",                   "Detection",      Tier::Basic,    Apply::Reboot },
@@ -522,6 +540,7 @@ struct PersonSettings {
     uint32_t motionEmaPercent = person_scene::DEFAULT_MOTION_EMA_PERCENT;   // only read while the above is not 0
     double motionClipFactor = person_scene::DEFAULT_CLIP_FACTOR;   // MOTION_CLIP: one reading counts for at most this many times the threshold in force
     bool motionMap = false;         // MOTION_MAP: every frame carries the motion map for the dashboard
+    int sceneSampleStep = person_scene::SAMPLE_STEP;   // SAMPLE_STEP (#202): the sensing raster's pixels-per-cell
     uint32_t scoreFreshMs = 1500;   // SCORE_FRESH_MS: an older score is not shown (the model is paused)
     bool camVflip = false;          // CAM_VFLIP
     bool camHmirror = false;        // CAM_HMIRROR
@@ -670,6 +689,7 @@ inline bool loadPersonSettings(ISettingsStore& flash, PersonSettings& out, std::
     parseFloat(store.get("MOTION_CLIP"), clip);
     s.motionClipFactor = clip;
     s.motionMap = store.get("MOTION_MAP") == "1";
+    s.sceneSampleStep = static_cast<int>(storedInt(store, "SAMPLE_STEP"));
     s.scoreFreshMs = static_cast<uint32_t>(storedInt(store, "SCORE_FRESH_MS"));
     s.camVflip = store.get("CAM_VFLIP") == "1";
     s.camHmirror = store.get("CAM_HMIRROR") == "1";

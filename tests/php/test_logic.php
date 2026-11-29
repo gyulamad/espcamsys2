@@ -713,6 +713,12 @@ camtest_test('the generated schema hands the dashboard the motion area rule: the
         foreach ($sc['detector']['keys'] as $k) { if ($k['name'] === $name) { $def = $k; } }
         camtest_assert_true($def !== null && $def['kind'] === 'int' && $def['min'] === 0 && $def['max'] === 96 && $def['locked'] === false, $name);
     }
+    $step = null;
+    foreach ($sc['detector']['keys'] as $k) { if ($k['name'] === 'SAMPLE_STEP') { $step = $k; } }
+    camtest_assert_true($step !== null && $step['kind'] === 'int' && $step['min'] === 1 && $step['max'] === 96
+        && $step['locked'] === false && $step['default'] === '10' && $step['category'] === 'Detection'
+        && $step['tier'] === 'advanced' && $step['apply'] === 'live',
+        'SAMPLE_STEP (#202): the sensing raster density is an unlocked, defaulted Detection setting');
 });
 
 camtest_test('motionAreaError: an area inside the picture and big enough is fine', function () {
@@ -744,11 +750,47 @@ camtest_test('motionAreaError: it only judges four known numbers - anything else
     camtest_assert_equal(CamLogic::motionAreaError(['MOTION_X0' => '-5', 'MOTION_Y0' => '0', 'MOTION_X1' => '40', 'MOTION_Y1' => '90'], $rule), null, 'a negative number is not a number it understands');
 });
 
+camtest_test('motionAreaError: the raster step decides the smallest side (SAMPLE_STEP, #202)', function () {
+    $rule = ['frame' => 96, 'minSide' => 10];
+    $area = fn (int $a, int $b, int $c, int $d) => ['MOTION_X0' => (string) $a, 'MOTION_Y0' => (string) $b, 'MOTION_X1' => (string) $c, 'MOTION_Y1' => (string) $d];
+    // The step the change brings (or the board holds) is the minimum side.
+    camtest_assert_equal(CamLogic::motionAreaError(array_merge($area(0, 0, 20, 20), ['SAMPLE_STEP' => '4']), $rule), null, 'a 20x20 area holds a 4-pixel raster');
+    camtest_assert_equal(CamLogic::motionAreaError(array_merge($area(0, 0, 20, 20), ['SAMPLE_STEP' => '20']), $rule), null, 'exactly the step wide: the smallest allowed');
+    $e = CamLogic::motionAreaError(array_merge($area(0, 0, 20, 20), ['SAMPLE_STEP' => '40']), $rule);
+    camtest_assert_true($e !== null && strpos($e, 'at least 40 pixels') !== false, 'a coarse raster is judged at its own step, the words name it');
+    // The rule's minSide (the firmware's default) stands in while SAMPLE_STEP is
+    // missing or not a usable number: an old firmware without the key, or a value
+    // its own bound check reports.
+    camtest_assert_true(CamLogic::motionAreaError($area(0, 0, 5, 5), $rule) !== null, 'no SAMPLE_STEP: the default step of 10 refuses a 5-pixel area');
+    camtest_assert_equal(CamLogic::motionAreaError(array_merge($area(0, 0, 5, 5), ['SAMPLE_STEP' => '4']), $rule), null, 'a stored 4-pixel raster lets it through');
+    camtest_assert_true(CamLogic::motionAreaError(array_merge($area(0, 0, 5, 5), ['SAMPLE_STEP' => 'abc']), $rule) !== null, 'a malformed step is not a step: the default stands in');
+    camtest_assert_true(CamLogic::motionAreaError(array_merge($area(0, 0, 5, 5), ['SAMPLE_STEP' => '200']), $rule) !== null, 'a step past the picture is not honored: the default stands in');
+});
+
 camtest_test('buildDeviceChange for a detector: moving the motion area queues only the edges that moved', function () {
     $r = camtest_detector_change(['MOTION_X0' => '20', 'MOTION_Y0' => '0', 'MOTION_X1' => '70', 'MOTION_Y1' => '96']);
     camtest_assert_equal($r['ok'], true);
     camtest_assert_equal($r['changed'], ['MOTION_X0', 'MOTION_X1']);
     camtest_assert_equal($r['line'], 'MOTION_X0=20;MOTION_X1=70');
+});
+
+camtest_test('buildDeviceChange for a detector: the raster step queues like any setting and the area rule follows it (#202)', function () {
+    // A denser raster alone: a normal change.
+    camtest_assert_equal(camtest_detector_change(['SAMPLE_STEP' => '4']), ['ok' => true, 'line' => 'SAMPLE_STEP=4', 'changed' => ['SAMPLE_STEP']], 'a denser raster queues on its own');
+    camtest_assert_equal(camtest_detector_change(['SAMPLE_STEP' => '97'])['ok'], false, 'past the picture: the number itself is out of range');
+    // A coarser raster against the STORED area: refused, the words name the step.
+    $sc = camtest_schema()['detector'];
+    $reported = array_merge(camtest_detector_reported(), ['MOTION_X0' => '30', 'MOTION_Y0' => '30', 'MOTION_X1' => '60', 'MOTION_Y1' => '60']);
+    $r = CamLogic::buildDeviceChange($sc['keys'], $sc['gpios'], $reported, ['SAMPLE_STEP' => '40'], $sc['rules']);
+    camtest_assert_equal($r['ok'], false, 'a 40-pixel raster over a stored 30x30 area: refused');
+    camtest_assert_true(strpos((string) ($r['error'] ?? ''), 'at least 40 pixels') !== false, 'the words name the step');
+    // Step and area in one change, both honest: queued together.
+    $r = CamLogic::buildDeviceChange($sc['keys'], $sc['gpios'], $reported, ['SAMPLE_STEP' => '40', 'MOTION_X0' => '0', 'MOTION_Y0' => '0', 'MOTION_X1' => '96', 'MOTION_Y1' => '96'], $sc['rules']);
+    camtest_assert_equal($r['ok'], true, 'step and area grow together in one change');
+    // Giving the stored step back is no change at all.
+    $reported = array_merge($reported, ['SAMPLE_STEP' => '40']);
+    $r = CamLogic::buildDeviceChange($sc['keys'], $sc['gpios'], $reported, ['SAMPLE_STEP' => '40'], $sc['rules']);
+    camtest_assert_equal([$r['ok'], $r['line']], [true, ''], 'the same as it holds: nothing to queue');
 });
 
 camtest_test('buildDeviceChange for a detector: an area that is too small, outside the picture or inverted is refused before it is queued', function () {

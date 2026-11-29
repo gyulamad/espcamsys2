@@ -342,6 +342,45 @@ TEST(the_four_motion_area_numbers_must_make_a_usable_area) {
     TEST_ASSERT(store(st, "MOTION_X0=86;MOTION_Y0=86;MOTION_X1=96;MOTION_Y1=96"), "the smallest area, in a corner");
 }
 
+TEST(the_sensing_raster_step_is_a_setting_in_its_range) {
+    // #202: the raster's density (every Nth pixel the darkness and motion
+    // checks look at) was the hard-coded SAMPLE_STEP=10 in scene_logic.h; it
+    // is a setting now, with the old value as its default.
+    const KeyDef* d = findKey(PERSON_SCHEMA, "SAMPLE_STEP");
+    TEST_ASSERT(d != nullptr && d->kind == Kind::Int && d->cond == Cond::Always, "an always-needed whole number");
+    TEST_ASSERT(valid("SAMPLE_STEP=1") && valid("SAMPLE_STEP=10") && valid("SAMPLE_STEP=96"), "1..96 stays inside the picture");
+    TEST_ASSERT(!valid("SAMPLE_STEP=0") && !valid("SAMPLE_STEP=97") && !valid("SAMPLE_STEP=-4") && !valid("SAMPLE_STEP=abc") && !valid("SAMPLE_STEP=2.5"), "outside its bounds or not a whole number");
+    std::vector<std::string> locked = personLockedKeys();
+    bool isLocked = false;
+    for (size_t j = 0; j < locked.size(); ++j) if (locked[j] == "SAMPLE_STEP") isLocked = true;
+    TEST_ASSERT(!isLocked, "not locked - the dashboard's calibration page edits it");
+}
+
+TEST(a_board_that_predates_the_raster_setting_loads_the_10_pixel_raster) {
+    PersonSettings s;
+    MemoryStore st;
+    store(st, COMPLETE);   // no SAMPLE_STEP stored: a board from before #202
+    std::string err;
+    TEST_ASSERT(loadPersonSettings(st, s, err), ("loads: " + err).c_str());
+    TEST_ASSERT(s.sceneSampleStep == 10, "the default is the old hard-coded 10");
+    store(st, "SAMPLE_STEP=4");
+    TEST_ASSERT(loadPersonSettings(st, s, err) && s.sceneSampleStep == 4, "a stored step is loaded as typed");
+}
+
+TEST(the_raster_step_joins_the_motion_area_judgement) {
+    MemoryStore st;
+    store(st, COMPLETE);
+    TEST_ASSERT(store(st, "MOTION_X0=20;MOTION_Y0=30;MOTION_X1=40;MOTION_Y1=50"), "a 20x20 area is stored");
+    TEST_ASSERT(store(st, "SAMPLE_STEP=4"), "a raster denser than the area is fine");
+    TEST_ASSERT(store(st, "SAMPLE_STEP=20"), "a raster exactly as coarse as the area still holds a sample");
+    std::vector<std::string> e = storeLine(st, "SAMPLE_STEP=40");
+    TEST_ASSERT(anyError(e, "at least 40 pixels") && anyError(e, "in one line"), "a coarser raster than the area: refused, naming the step");
+    TEST_ASSERT(st.m["SAMPLE_STEP"] == "20", "and nothing was stored");
+    TEST_ASSERT(store(st, "SAMPLE_STEP=4;MOTION_X0=0;MOTION_Y0=0;MOTION_X1=96;MOTION_Y1=96"), "step and area in one line, the area grows back");
+    TEST_ASSERT(store(st, "SAMPLE_STEP=40;MOTION_X0=0;MOTION_Y0=0;MOTION_X1=96;MOTION_Y1=96"), "a coarse raster over the whole picture is fine, in one line together");
+    TEST_ASSERT(!storeLine(st, "SAMPLE_STEP=abc").empty(), "a malformed step is refused by its own bound check");
+}
+
 TEST(the_motion_area_rule_waits_until_a_number_breaks_the_area_and_leaves_the_threshold_rule_working) {
     MemoryStore blank;
     // The default area (0,0 - 96,96) is in force even on a blank board, so a single bad edge is caught at
@@ -784,6 +823,9 @@ int main() {
     RUN_TEST(each_motion_area_number_is_a_whole_number_from_0_to_96);
     RUN_TEST(the_motion_area_settings_have_flash_safe_names_and_can_be_changed_from_the_dashboard);
     RUN_TEST(the_four_motion_area_numbers_must_make_a_usable_area);
+    RUN_TEST(the_sensing_raster_step_is_a_setting_in_its_range);
+    RUN_TEST(a_board_that_predates_the_raster_setting_loads_the_10_pixel_raster);
+    RUN_TEST(the_raster_step_joins_the_motion_area_judgement);
     RUN_TEST(the_motion_area_rule_waits_until_a_number_breaks_the_area_and_leaves_the_threshold_rule_working);
     RUN_TEST(the_motion_area_loads_into_the_typed_settings);
     RUN_TEST(the_motion_ema_settings_are_whole_numbers_in_their_ranges_and_zero_length_switches_it_off);

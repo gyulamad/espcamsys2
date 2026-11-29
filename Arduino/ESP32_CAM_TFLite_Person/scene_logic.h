@@ -46,7 +46,13 @@
 
 namespace person_scene {
 
-// Every SAMPLE_STEP-th pixel, horizontally and vertically, is a sample.
+// The sensing raster's default step: every SAMPLE_STEP-th pixel, horizontally
+// and vertically, is a sample (10 on the 96x96 picture = the 10 x 10 raster,
+// 100 samples). The SAMPLE_STEP setting (#202) overrides it per board for
+// sensor calibration: a denser raster (a smaller step) looks at more pixels
+// and reads finer motion, a coarser one (a bigger step) costs less. This
+// constant is only what a board that never stored the setting uses - the
+// settings' own bounds keep the configured step inside the picture.
 constexpr int SAMPLE_STEP = 10;
 
 // The size of the picture the person model takes (the sketch static_asserts
@@ -71,17 +77,18 @@ struct MotionArea {
 };
 
 // Is `a` a usable motion area on a width x height picture? It has to lie inside
-// the picture and be at least SAMPLE_STEP pixels wide and high: that is what
+// the picture and be at least `step` pixels wide and high (the raster's step:
+// the SAMPLE_STEP setting, the default constant otherwise) - that is what
 // guarantees that at least one sample pixel falls inside it, so the motion
 // reading can move at all (an area between two sample rows would read 0 forever
 // and detection would never start). `err` says what is wrong when it is not.
-inline bool motionAreaUsable(const MotionArea& a, int width, int height, std::string& err) {
+inline bool motionAreaUsable(const MotionArea& a, int width, int height, std::string& err, int step = SAMPLE_STEP) {
     if (a.x0 < 0 || a.y0 < 0 || a.x1 > width || a.y1 > height) {
         err = "the motion area must lie inside the " + std::to_string(width) + "x" + std::to_string(height) + " picture";
         return false;
     }
-    if (a.x1 - a.x0 < SAMPLE_STEP || a.y1 - a.y0 < SAMPLE_STEP) {
-        err = "the motion area must be at least " + std::to_string(SAMPLE_STEP) + " pixels wide and high";
+    if (a.x1 - a.x0 < step || a.y1 - a.y0 < step) {
+        err = "the motion area must be at least " + std::to_string(step) + " pixels wide and high";
         return false;
     }
     return true;
@@ -108,19 +115,38 @@ public:
     size_t sampleCount() const { return count_; }
 
     // The motion map's shape (#169): the samples are the raster cells. `cellStep()` is the
-    // pixels-per-cell (SAMPLE_STEP), cols/rows the raster across/down, so a client can place
+    // pixels-per-cell (the configured step: the SAMPLE_STEP setting, the default constant
+    // otherwise), cols/rows the raster across/down, so a client can place
     // every cell over the picture without knowing the frame size.
     int cellStep() const { return step_; }
     int cellCols() const { return static_cast<int>((width_ + step_ - 1) / step_); }
     int cellRows() const { return static_cast<int>((height_ + step_ - 1) / step_); }
 
+    // Sets the raster's step (#202, the SAMPLE_STEP setting) after construction. The
+    // sample count and the cell grid follow the new step, and the previous frame's
+    // samples are dropped: they were taken on another grid, so comparing them against
+    // this one would invent motion out of two different rasters - the next analyze()
+    // is a first frame (motion 0, brightness honest from the new raster). A step
+    // below 1 is refused (false) and the old one stays - unreachable through the
+    // settings' bounds, the same second line of defence setMotionArea has.
+    bool setStep(int step) {
+        if (step <= 0) return false;
+        if (step == step_) return true;
+        step_ = step;
+        count_ = static_cast<size_t>((width_ + step_ - 1) / step_) *
+                 static_cast<size_t>((height_ + step_ - 1) / step_);
+        previous_.assign(count_, 0);
+        havePrevious_ = false;
+        return true;
+    }
+
     // Restricts the motion reading to `area`. An area that is not usable on this
-    // picture (motionAreaUsable) is refused and the previous one stays - the
-    // settings are checked long before, so this is only a second line of defence
-    // against drawing outside the frame.
+    // picture at the raster's CURRENT step (motionAreaUsable) is refused and the
+    // previous one stays - the settings are checked long before, so this is only
+    // a second line of defence against drawing outside the frame.
     bool setMotionArea(const MotionArea& area) {
         std::string err;
-        if (!motionAreaUsable(area, width_, height_, err)) return false;
+        if (!motionAreaUsable(area, width_, height_, err, step_)) return false;
         area_ = area;
         return true;
     }

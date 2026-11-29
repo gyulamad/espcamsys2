@@ -1954,10 +1954,14 @@ class CamLogic
     }
 
     // The detector's motion area (MOTION_X0, MOTION_Y0, MOTION_X1, MOTION_Y1): the four numbers together
-    // must lie inside the picture and make an area at least $rule['minSide'] pixels wide and high - the same
+    // must lie inside the picture and make an area at least the raster's step pixels wide and high - the same
     // rule as person_scene::motionAreaUsable in the firmware's scene_logic.h, whose constants arrive in
     // $rule (the 'motionArea' member of the generated lib/device_schema.php). Left/top are inside the area,
     // right/bottom outside. $settings holds what the detector WOULD hold ({ SETTING: text }).
+    // The minimum side is the raster's step (the SAMPLE_STEP setting, #202): the value the change brings
+    // or the board already holds decides, so a coarser raster is judged against its own step; the rule's
+    // minSide (the firmware's default step) only stands in while SAMPLE_STEP is missing or not a whole
+    // number inside the picture - an old firmware without the key, or a malformed value its own check reports.
     // -> the problem in words, or null when the area is fine or not all four numbers are known yet.
     public static function motionAreaError(array $settings, array $rule): ?string
     {
@@ -1971,6 +1975,13 @@ class CamLogic
         [$x0, $y0, $x1, $y1] = $n;
         $frame = (int) ($rule['frame'] ?? 0);
         $min = (int) ($rule['minSide'] ?? 0);
+        if (isset($settings['SAMPLE_STEP']) && is_string($settings['SAMPLE_STEP'])
+            && preg_match('/^\d{1,4}$/D', $settings['SAMPLE_STEP'])) {
+            $step = (int) $settings['SAMPLE_STEP'];
+            if ($step >= 1 && ($frame === 0 || $step <= $frame)) {
+                $min = $step;
+            }
+        }
         $area = $x0 . ',' . $y0 . ' - ' . $x1 . ',' . $y1;
         if ($x1 > $frame || $y1 > $frame) {
             return 'the motion area ' . $area . ' must lie inside the ' . $frame . 'x' . $frame . ' picture';
