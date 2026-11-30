@@ -229,7 +229,6 @@
     pictureBox.addEventListener('pointerdown', (e) => {
       if (drag || !e.isPrimary || ids.length < 2) return;   // one gesture at a time; one camera has no neighbour
       drag = { pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, following: false };
-      try { pictureBox.setPointerCapture(e.pointerId); } catch (err) { /* gone: the drag just never starts */ }
     });
     pictureBox.addEventListener('pointermove', (e) => {
       if (!drag || e.pointerId !== drag.pointerId) return;
@@ -238,6 +237,11 @@
       if (!drag.following && Math.abs(dx) > SWIPE_DRAG_SLOP && Math.abs(dx) > Math.abs(dy)) {
         drag.following = true;
         picture.style.transition = 'none';
+        // #247: the capture engages only when the gesture really becomes a drag. Taken on
+        // pointerdown, it would retarget even a plain tap's derived click to the picture box
+        // (Chrome fires the click at the capture target), and the picture's own full-screen
+        // trigger - a click listener on the <img> - would never hear a tap again.
+        try { pictureBox.setPointerCapture(e.pointerId); } catch (err) { /* gone: the drag just never starts */ }
       }
       if (drag.following) picture.style.transform = 'translateX(' + dx + 'px)';
     });

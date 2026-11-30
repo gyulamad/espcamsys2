@@ -1466,7 +1466,10 @@ $areaRule = (require __DIR__ . '/lib/device_schema.php')['detector']['rules']['m
   function renderMotionMap(id, map) {
     const cv = detEl('map', id);
     if (!cv) return;
-    const ctx = cv.getContext('2d');
+    // #247: a DOM without canvas support (jsdom in the suites, exotic embedded browsers) hands back
+    // null from getContext - the map simply does not draw there, exactly like when the canvas is absent.
+    const ctx = cv.getContext ? cv.getContext('2d') : null;
+    if (!ctx) return;
     if (!map || typeof map.cells !== 'string') {
       cv.hidden = true;
       ctx.clearRect(0, 0, cv.width, cv.height);

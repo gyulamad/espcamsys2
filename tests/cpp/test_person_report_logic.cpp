@@ -168,6 +168,130 @@ TEST(status_json_sends_no_map_that_does_not_match_its_declared_shape) {
     TEST_ASSERT(!has(buildStatusJson(cfg(), s, 1500, "x", 0, 0, link()), "\"map\""), "a shapeless map is left out whole");
 }
 
+// ── the motion map's wire budget (#240) ──────────────────────────────
+//
+// A dense raster (#202: SAMPLE_STEP 1) makes the one-byte-per-cell map alone
+// bigger than MAX_STATUS_BYTES, and the relay refuses a longer status: the
+// readings never went out, the log flooded with "too long to send" and the
+// relay dropped the node after 60 quiet seconds. The fix: the map rides
+// regrouped onto the coarse grid it still fits on (per-block MAX), so the
+// readings flow at every raster and the map keeps painting at the coarse
+// grid's own step.
+
+static MotionMap denseMap(int cols, int rows, int step) {
+    MotionMap m;
+    m.valid = true;
+    m.step = step;
+    m.cols = cols;
+    m.rows = rows;
+    m.cells.assign(static_cast<size_t>(cols) * static_cast<size_t>(rows), 0);
+    return m;
+}
+
+TEST(fit_map_for_wire_passes_a_map_that_fits_through_unchanged) {
+    MotionMap m = denseMap(10, 10, 10);
+    m.cells[37] = 200;
+    const MotionMap w = fitMapForWire(m);
+    TEST_ASSERT(w.valid && w.step == 10 && w.cols == 10 && w.rows == 10, "a fitting raster is not touched");
+    TEST_ASSERT(w.cells == m.cells, "byte for byte");
+    // right at the cap: still unchanged
+    MotionMap atCap = denseMap(32, 32, 3);
+    atCap.cells[999] = 9;
+    const MotionMap w2 = fitMapForWire(atCap);
+    TEST_ASSERT(w2.cols == 32 && w2.rows == 32 && w2.step == 3 && w2.cells == atCap.cells, "1024 cells fit as they are");
+    // an invalid map comes back as it is: the encoder's own guards leave it out
+    MotionMap broken = denseMap(10, 10, 10);
+    broken.cells.assign(7, 1);
+    TEST_ASSERT(fitMapForWire(broken).cells.size() == 7, "a short raster is not regrouped, it is dropped by the encoder");
+    broken.cols = 0;
+    const MotionMap passed = fitMapForWire(broken);
+    TEST_ASSERT(passed.cols == 0 && passed.cells.size() == 7, "a shapeless map is passed through untouched: the encoder's shape guard leaves it out");
+}
+
+TEST(fit_map_for_wire_regroups_a_dense_raster_to_the_strongest_change_per_block) {
+    // The #240 shape: SAMPLE_STEP 1 on the 96x96 picture, 9216 cells, 12288 base64 characters alone.
+    MotionMap m = denseMap(96, 96, 1);
+    m.cells[52 * 96 + 37] = 0xFF;        // one hot pixel: fine column 37, row 52
+    m.cells[0 * 96 + 0] = 0x10;          // another in the top-left block, weaker
+    const MotionMap w = fitMapForWire(m);
+    TEST_ASSERT(w.valid, "still a map");
+    TEST_ASSERT(w.step == 3 && w.cols == 32 && w.rows == 32, "regrouped to 3px cells, 32x32");
+    TEST_ASSERT(w.cells.size() == 1024, "1024 coarse cells: the cap");
+    TEST_ASSERT(w.cells[17 * 32 + 12] == 0xFF, "the hot pixel (fine 37,52 -> coarse block 12,17) rides as the block's strongest change");
+    TEST_ASSERT(w.cells[0] == 0x10, "the weaker pixel keeps its value in its own block");
+    // a block with two movers carries the stronger one, not the sum, not the average
+    MotionMap two = denseMap(96, 96, 1);
+    two.cells[10 * 96 + 6] = 0x30;       // same coarse block as 40 below? fine 6,10 and 8,10: both in coarse column 2, row 3
+    two.cells[10 * 96 + 8] = 0xC0;
+    const MotionMap w3 = fitMapForWire(two);
+    TEST_ASSERT(w3.cells[3 * 32 + 2] == 0xC0, "max, not average: the block reports its strongest change");
+    // the fine map itself is untouched (the gate and the motion sum live on it)
+    TEST_ASSERT(m.cells[52 * 96 + 37] == 0xFF, "the sampler's own raster is not modified");
+}
+
+TEST(fit_map_for_wire_handles_blocks_that_run_past_the_fine_grid) {
+    // cols and rows the factor does not divide: the last block covers fewer fine cells.
+    MotionMap m = denseMap(51, 21, 1);   // 1071 cells, factor 2 -> 26x11 coarse cells
+    m.cells[20 * 51 + 50] = 0x77;        // the very last fine cell
+    m.cells[0 * 51 + 1] = 0x20;          // first block, second column
+    const MotionMap w = fitMapForWire(m);
+    TEST_ASSERT(w.cols == 26 && w.rows == 11 && w.step == 2, "ceil(51/2)=26, ceil(21/2)=11");
+    TEST_ASSERT(w.cells.size() == static_cast<size_t>(w.cols) * static_cast<size_t>(w.rows), "the declared shape matches the bytes");
+    TEST_ASSERT(w.cells[10 * 26 + 25] == 0x77, "the edge block carries its one fine cell");
+    TEST_ASSERT(w.cells[0] == 0x20, "and the first block its one mover");
+    // a grid that does not fit until the factor nearly reaches the axis end still terminates
+    MotionMap thin = denseMap(96, 3, 1);   // 288 cells fit, factor 1
+    TEST_ASSERT(fitMapForWire(thin).cols == 96, "a thin raster that fits is not regrouped");
+    MotionMap wide = denseMap(96, 40, 1);  // 3840 cells: factor 2 gives 48x20=960
+    const MotionMap w4 = fitMapForWire(wide);
+    TEST_ASSERT(w4.cols == 48 && w4.rows == 20 && w4.step == 2, "a wide raster regroups to the first grid that fits");
+}
+
+TEST(status_json_regroups_the_motion_map_that_would_not_fit_the_wire) {
+    // The #240 regression pin: SAMPLE_STEP 1 + MOTION_MAP on used to produce a status the relay
+    // refuses (12771 bytes), so nothing went out and the node was dropped after 60 quiet seconds.
+    Snapshot s = snap();
+    s.map = denseMap(96, 96, 1);
+    s.map.cells[52 * 96 + 37] = 0xFF;
+    const std::string j = buildStatusJson(cfg(), s, 1500, "x", 0, 0, link());
+    TEST_ASSERT(has(j, "\"map\":{\"step\":3,\"cols\":32,\"rows\":32,\"cells\":\""), "the raster rides at its coarse grid's own step");
+    TEST_ASSERT(!has(j, "\"step\":1,\"cols\":96"), "the dense grid itself never goes on the wire");
+    TEST_ASSERT(j.size() < MAX_STATUS_BYTES, "the status is inside the relay's limit again");
+    TEST_ASSERT(buildFrameMessage(j, nullptr, 0).size() > 0, "and the message builder accepts it: the readings go out");
+    // a raster that fits the wire as it is keeps its exact old shape (backward compatibility)
+    Snapshot fine = snap();
+    fine.map = denseMap(10, 10, 10);
+    TEST_ASSERT(has(buildStatusJson(cfg(), fine, 1500, "x", 0, 0, link()), "\"map\":{\"step\":10,\"cols\":10,\"rows\":10,\"cells\":\""), "a fitting raster is byte-identical to the pre-#240 messages");
+}
+
+TEST(strip_map_key_removes_the_map_and_nothing_else) {
+    // The second line of defence is its own function, so it is pinned on its own: the map is the
+    // last key of the scene object and its cells are pure base64, so the key ends at the first '"}'.
+    std::string with = "{\"scene\":{\"state\":\"active\",\"area\":{\"x0\":0,\"y0\":0,\"x1\":96,\"y1\":96},\"map\":{\"step\":3,\"cols\":32,\"rows\":32,\"cells\":\"AP8=\"}},\"person\":{\"score\":null}}";
+    std::string without = with;
+    stripMapKey(without);
+    TEST_ASSERT(!has(without, "\"map\""), "the map key is gone");
+    TEST_ASSERT(has(without, "\"y1\":96}},\"person\""), "the scene object closes right after the area again");
+    std::string intact = "{\"scene\":{\"area\":{\"x0\":0}}}";
+    stripMapKey(intact);
+    TEST_ASSERT_EQ(intact, std::string("{\"scene\":{\"area\":{\"x0\":0}}}"), "a message without a map is not touched");
+}
+
+TEST(status_json_with_its_largest_fields_and_a_capped_map_still_fits_the_wire) {
+    // The cap is chosen so that even every number at its largest, a longest ssid and the capped
+    // map together stay under what the relay accepts: the regrouping never has to give way.
+    Config c = cfg();
+    c.darkBelow = 255; c.motionAtLeast = 1000000; c.holdSec = 3600;
+    c.fw = "0123456789abcdef0123456789abcdef";   // a long build id
+    Snapshot s = snap();
+    s.brightness = 255; s.motion = 1000000; s.motionLimit = 1000000;
+    s.map = denseMap(96, 96, 1);
+    const std::string j = buildStatusJson(c, s, 1500, "255.255.255.255", -128, 4294967295u, link(4294967295u, 4294967295u, 4294967295u, 4294967295u), "the-longest-ssid-the-board-can-carry-32ch");
+    TEST_ASSERT(j.size() < MAX_STATUS_BYTES, "the worst case is still inside the cap");
+    TEST_ASSERT(buildFrameMessage(j, nullptr, 0).size() > 0, "and goes out as a message");
+    TEST_ASSERT(has(j, "\"map\":{\"step\":3,\"cols\":32,\"rows\":32"), "with the regrouped raster in it");
+}
+
 TEST(status_json_carries_both_the_set_motion_threshold_and_the_one_in_force) {
     // MOTION_THRESH is what the person set (the dashboard's stick edits it); the limit is what the frame was
     // judged against: higher with the auto-calibration on. The dashboard compares the reading with the limit.
@@ -1326,6 +1450,12 @@ int main() {
     RUN_TEST(status_json_leaves_the_motion_map_out_while_it_is_off);
     RUN_TEST(status_json_carries_the_motion_map_in_the_scene_object_while_it_is_valid);
     RUN_TEST(status_json_sends_no_map_that_does_not_match_its_declared_shape);
+    RUN_TEST(fit_map_for_wire_passes_a_map_that_fits_through_unchanged);
+    RUN_TEST(fit_map_for_wire_regroups_a_dense_raster_to_the_strongest_change_per_block);
+    RUN_TEST(fit_map_for_wire_handles_blocks_that_run_past_the_fine_grid);
+    RUN_TEST(status_json_regroups_the_motion_map_that_would_not_fit_the_wire);
+    RUN_TEST(strip_map_key_removes_the_map_and_nothing_else);
+    RUN_TEST(status_json_with_its_largest_fields_and_a_capped_map_still_fits_the_wire);
     RUN_TEST(status_json_carries_both_the_set_motion_threshold_and_the_one_in_force);
     RUN_TEST(status_json_scores);
     RUN_TEST(status_json_other_states);

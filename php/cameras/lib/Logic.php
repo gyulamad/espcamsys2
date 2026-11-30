@@ -1014,6 +1014,9 @@ class CamLogic
     const RELAY_SETTING_KEYS = [
         // Recording
         'alarmRecordSeconds', 'minFreeStorageMB', 'preRollSeconds', 'preRollMaxBytes',
+        // #194's leftover-recording sweep window: an ordinary row in the relay's sysfields table
+        // (advanced tier, live apply), so the dashboard's settings page offers it like the rest.
+        'tmpRetentionHours',
         // Person check
         'personScanEnabled', 'personScanConfidence', 'personScanAuto', 'personScanAction', 'personScanStride', 'personScanTimeoutSeconds',
         // Alarm sounds

@@ -433,8 +433,8 @@ HTML;
   /* The swipe (#168): a horizontal drag on the picture pages to the previous / next camera, like a photo
      gallery. `pan-y` leaves the page's own vertical scrolling to the browser — only a horizontal pan
      arrives as pointer events — and the drag animation is transform-only, so nothing here can move the
-     page's layout. The ghost is the frame that slides out while the new camera's picture slides in
-     (js/simple-view.js clones the live <img> into it): it must never catch a click. Visitors who ask for
+     page's layout. The ghost is the frame that slides out while the new camera's picture slides in (the
+     simple-view script clones the live <img> into it): it must never catch a click. Visitors who ask for
      reduced motion still get the camera change, without the animation. */
   .picture { touch-action: pan-y; }
   .picture .tb-swipe-ghost { position: absolute; inset: 0; margin: 0; pointer-events: none; }

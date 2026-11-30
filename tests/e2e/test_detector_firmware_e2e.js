@@ -253,6 +253,33 @@ async function main() {
     check('relay down when the board boots: it logs why it cannot connect and keeps trying with backoff',
       early.has(/LOG WARN could not reach the relay at 127\.0\.0\.1:19330: connect failed: Connection refused — retrying in 2 s/) && early.has(/retrying in 4 s/), early.out.slice(0, 600));
     check('...and connects as soon as the relay is there (within its next retry)', (early.stats() || {}).streaming === true && (early.stats() || {}).attempts >= 3 && (early.stats() || {}).frames > 10, JSON.stringify(early.stats()));
+
+    // ═══ Phase 4: a dense raster with the motion map on (the #240 report) ══════════════════════════════
+    // SAMPLE_STEP 1 makes the one-byte-per-cell map alone bigger than the status the relay accepts
+    // (MAX_STATUS_BYTES); the wire code regroups it onto the coarse grid it fits on, so the readings
+    // keep flowing and the map keeps painting - pre-fix this exact raster starved the node: no
+    // message went out, the log flooded with "too long to send", the relay dropped it after 60 s.
+    const dense = runTool(bin, ['127.0.0.1', PORT, 'fw-densemap', KEY, 6, '--fps', 10, '--map-dense']);
+    tools.push(dense);
+    const denseOnline = await waitFor(async () => { const d = (await getJson('/detectors')).json['fw-densemap']; return d && d.online && d.hasPicture ? d : null; }, 6000);
+    check('a dense raster (SAMPLE_STEP 1) with the motion map on: the detector comes online and PICTURES KEEP FLOWING (the #240 report: nothing went out and the node starved)',
+      !!denseOnline, JSON.stringify((await getJson('/detectors')).json['fw-densemap'] && (await getJson('/detectors')).json['fw-densemap'].state));
+    const dd = (await getJson('/detectors')).json['fw-densemap'];
+    const wm = dd && dd.report && dd.report.scene && dd.report.scene.map;
+    const wmBytes = wm && wm.cells ? Buffer.from(wm.cells, 'base64') : null;
+    check('...its readings carry the motion map regrouped onto the coarse grid it fits the wire on (3 px cells, 32x32, one byte per cell)',
+      !!wm && wm.step === 3 && wm.cols === 32 && wm.rows === 32 && !!wmBytes && wmBytes.length === 32 * 32,
+      JSON.stringify(wm ? { step: wm.step, cols: wm.cols, rows: wm.rows, bytes: wmBytes && wmBytes.length } : wm));
+    check('...the fine raster\'s hot pixel marks its coarse block (the strongest change per cell), the weak one its own',
+      !!wmBytes && wmBytes[17 * 32 + 12] === 0xff && wmBytes[0] === 0x10,
+      wmBytes ? JSON.stringify([wmBytes[17 * 32 + 12], wmBytes[0]]) : String(wmBytes));
+    await dense.done;
+    const ds2 = dense.stats();
+    check('...its own log says ONCE per connection that the map rides regrouped, naming both grids',
+      (dense.out.match(/LOG INFO the motion map's raster \(96x96 at step 1\) is denser than the readings can carry; it is regrouped to 32x32 at step 3 \(the strongest change per cell\) until the raster is coarser/g) || []).length === 1, dense.out.slice(0, 1400));
+    check('...and the board never logs the readings as too long to send (the #240 flood is gone)', !dense.has(/too long to send/), dense.out.slice(0, 800));
+    check('...and the relay never had to drop it: streaming the whole run, zero reconnects, pictures every frame',
+      ds2 && ds2.streaming && ds2.reconnects === 0 && ds2.frames >= 20 && !/too long to send/.test(readRelayLog()), JSON.stringify(ds2));
   } finally {
     tools.forEach((t) => { try { t.child.kill('SIGKILL'); } catch (e) { /* gone */ } });
     stubs.forEach((s) => { try { s.close(); } catch (e) { /* gone */ } });

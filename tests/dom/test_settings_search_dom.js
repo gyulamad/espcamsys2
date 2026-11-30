@@ -273,12 +273,14 @@ async function main() {
     check('a value the board has not stored shows the default it falls back to',
       minB.value === '12' && hits.find((h) => h.key === 'STREAM_JPEG_Q').value === '80');
 
-    // a LABEL match ranks above a HELP-text match
+    // a LABEL match ranks above a HELP-text match. #202's SAMPLE_STEP also explains itself with
+    // the word (its help names the darkness and motion checks it samples for), so the query now
+    // legitimately returns it as the one help-text hit, ranked after the two labelled settings.
     type(window, 'darkness');
     hits = hitInfo(window);
     check('a query by LABEL ranks the labelled setting above one that only explains it in the help',
-      hits.length === 2 && hits[0].key === 'DARK_THRESH' && hits[0].label === 'Darkness threshold (0 = off)'
-        && hits[1].key === 'DARK_HYST', JSON.stringify(hits.map((h) => h.key)));
+      hits.length === 3 && hits[0].key === 'DARK_THRESH' && hits[0].label === 'Darkness threshold (0 = off)'
+        && hits[1].key === 'DARK_HYST' && hits[2].key === 'SAMPLE_STEP', JSON.stringify(hits.map((h) => h.key)));
     type(window, 'debounce');
     hits = hitInfo(window);
     check('a query by LABEL finds the setting the label names, on every camera',

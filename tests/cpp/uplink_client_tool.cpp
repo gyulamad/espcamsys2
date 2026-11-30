@@ -9,7 +9,11 @@
 // (uplink_test_jpeg.h) for fmt2jpg(), and a synthetic detection loop (a new frame every 50 ms with
 // moving numbers) for the snapshot. Compiled as C++11, like the board's toolchain.
 //
-//   uplink_client_tool <host> <port> <detector-id> <api-key> <seconds> [--no-jpeg] [--fps N]
+//   uplink_client_tool <host> <port> <detector-id> <api-key> <seconds> [--no-jpeg] [--fps N] [--map-dense]
+//
+//   --map-dense  the detection loop's snapshot carries the motion map at SAMPLE_STEP 1 (96x96 cells,
+//                the #240 report's raster): the REAL wire code has to regroup it onto the coarse grid
+//                it fits the readings on, or nothing goes out at all
 //
 // Prints one line per event on stdout, flushed at once:
 //   LOG <LEVEL> <message>        what the firmware would have logged (to serial and the relay's log)
@@ -46,6 +50,7 @@ static uint32_t monotonicMs() {
 class SocketEnv : public IUplinkEnv {
 public:
     bool jpegWorks = true;
+    bool mapDense = false;   // --map-dense: the snapshot's motion map rides at the 96x96 raster (#240)
     uint32_t startMs = monotonicMs();
 
     uint32_t nowMs() override { return monotonicMs(); }
@@ -129,6 +134,18 @@ public:
         s.scoreAtMs = monotonicMs();
         s.detected = ((seq / 20) % 2) == 1;
         if (seq != haveSeq) memset(frame, (int)(seq & 0xff), 96 * 96);
+        if (mapDense) {
+            // The #240 raster: SAMPLE_STEP 1 on the 96x96 picture. Two deterministic movers, so a
+            // reader can tell the regrouped map arrived intact: the strong one marks its coarse
+            // block, the weak one keeps its own.
+            s.map.valid = true;
+            s.map.step = 1;
+            s.map.cols = 96;
+            s.map.rows = 96;
+            s.map.cells.assign(96 * 96, 0);
+            s.map.cells[52 * 96 + 37] = 0xFF;
+            s.map.cells[0] = 0x10;
+        }
         return true;
     }
 
@@ -163,7 +180,7 @@ private:
 
 int main(int argc, char** argv) {
     if (argc < 6) {
-        fprintf(stderr, "usage: %s <host> <port> <detector-id> <api-key> <seconds> [--no-jpeg] [--fps N]\n", argv[0]);
+        fprintf(stderr, "usage: %s <host> <port> <detector-id> <api-key> <seconds> [--no-jpeg] [--fps N] [--map-dense]\n", argv[0]);
         return 2;
     }
     UplinkConfig cfg;
@@ -176,6 +193,7 @@ int main(int argc, char** argv) {
     int fps = 10;
     for (int i = 6; i < argc; i++) {
         if (strcmp(argv[i], "--no-jpeg") == 0) env.jpegWorks = false;
+        else if (strcmp(argv[i], "--map-dense") == 0) env.mapDense = true;
         else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) fps = atoi(argv[++i]);
     }
     cfg.report.detectorId = cfg.detectorId;

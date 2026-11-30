@@ -186,6 +186,72 @@ inline void appendBase64(std::string& out, const std::vector<uint8_t>& bytes) {
     }
 }
 
+// ── The motion map's wire budget (#240) ─────────────────────────────────
+//
+// The whole status must stay under MAX_STATUS_BYTES: the relay refuses longer
+// ones (detectorlink.js MAX_STATUS_BYTES), so an over-long status is not a
+// slower update, it is NO update. With a dense raster (#202: SAMPLE_STEP 1 or
+// 2) the one-byte-per-cell motion map alone is bigger than the whole budget
+// (9216 cells on the 96x96 picture = 12288 base64 characters), which used to
+// make every message unwritable: the readings never went out, the log flooded
+// with "the readings are too long to send" and the relay dropped the node
+// after 60 quiet seconds. Instead of losing the readings, the map is regrouped
+// onto the coarse grid it still fits on: every coarse cell reports the
+// STRONGEST change of the fine cells it covers (a max, not an average -
+// calibration is the hunt for the one hot pixel, an average would wash it
+// out), carrying its own step/cols/rows, so the dashboard paints it exactly as
+// given. The detection itself is untouched: the sample grid, the motion sum
+// and every number in the readings stay exact.
+constexpr size_t MAX_STATUS_BYTES = 2048;       // the relay refuses more (detectorlink.js MAX_STATUS_BYTES)
+constexpr size_t MAX_JPEG_BYTES = 16 * 1024;    // ... and a bigger picture (MAX_JPEG_BYTES)
+constexpr size_t MAX_MAP_CELLS = 1024;   // 32x32 on the 96x96 picture: ~1.4 KB of base64, under the cap with the rest of the JSON at its largest
+
+// Regroups a motion map that is too dense for the wire onto the coarse grid it
+// still fits on (see MAX_MAP_CELLS); a map that already fits comes back
+// unchanged, so the readings are byte-identical at every raster the wire can
+// carry as it is.
+inline MotionMap fitMapForWire(const MotionMap& map) {
+    if (!map.valid || map.step <= 0 || map.cols <= 0 || map.rows <= 0 ||
+        map.cells.size() != static_cast<size_t>(map.cols) * static_cast<size_t>(map.rows)) return map;
+    if (map.cells.size() <= MAX_MAP_CELLS) return map;
+
+    int f = 1;
+    const int axisMax = map.cols > map.rows ? map.cols : map.rows;
+    while (f < axisMax &&
+           static_cast<size_t>((map.cols + f - 1) / f) * static_cast<size_t>((map.rows + f - 1) / f) > MAX_MAP_CELLS) {
+        f++;
+    }
+    MotionMap out;
+    out.valid = true;
+    out.step = map.step * f;
+    out.cols = (map.cols + f - 1) / f;
+    out.rows = (map.rows + f - 1) / f;
+    out.cells.assign(static_cast<size_t>(out.cols) * static_cast<size_t>(out.rows), 0);
+    for (int fy = 0; fy < map.rows; fy++) {
+        const size_t cy = static_cast<size_t>(fy / f) * out.cols;
+        for (int fx = 0; fx < map.cols; fx++) {
+            const uint8_t v = map.cells[static_cast<size_t>(fy) * map.cols + fx];
+            if (v == 0) continue;
+            const size_t ci = cy + static_cast<size_t>(fx / f);
+            if (v > out.cells[ci]) out.cells[ci] = v;
+        }
+    }
+    return out;
+}
+
+// Second line of defence (not expected to fire with the regrouping above): if
+// the readings are still over the wire cap with the map in them, the map key
+// is removed whole - the readings go out without the picture of the motion
+// rather than not going out at all. The map is the last key of the scene
+// object and its cells are pure base64, so the key ends at the first '"}'
+// after its start.
+inline void stripMapKey(std::string& out) {
+    const size_t pos = out.find(",\"map\":{");
+    if (pos == std::string::npos) return;
+    const size_t end = out.find("\"}", pos);
+    if (end != std::string::npos) out.erase(pos, end - pos + 2);
+}
+
 // The detector's settings that the readings carry (the thresholds the numbers are compared with).
 struct Config {
     std::string detectorId;
@@ -214,7 +280,8 @@ struct LinkStats {
 // locale-independently (only snprintf of integers and a fixed "%d.%03d" for the scores).
 // `ssid` is the Wi-Fi network the board is on (with `rssi`, the signal strength, the dashboard's Wi-Fi line); it is
 // left out when it is not a reading (isWifiReading()). With the motion map on (#169) the scene carries
-// the raster as base64: about 190 + 175 characters, still far under MAX_STATUS_BYTES.
+// the raster as base64, regrouped to a coarser grid when the raster is denser than the wire carries
+// (fitMapForWire, #240): about 190 + 175 characters at the default raster, still far under MAX_STATUS_BYTES.
 inline std::string buildStatusJson(const Config& cfg, const Snapshot& s, uint32_t nowMs, const std::string& ip,
                                    int rssi, uint32_t uptimeMs, const LinkStats& link,
                                    const std::string& ssid = std::string()) {
@@ -259,12 +326,16 @@ inline std::string buildStatusJson(const Config& cfg, const Snapshot& s, uint32_
     // The motion map (#169): the raster's per-cell change as base64, so the dashboard
     // paints which cells moved and how strongly. Only while the board's MOTION_MAP
     // setting is on (the default leaves this out entirely: the message stays exactly
-    // as it was, which is the backward compatibility the feature rides on).
-    if (s.map.valid && s.map.step > 0 && s.map.cols > 0 && s.map.rows > 0 &&
-        s.map.cells.size() == static_cast<size_t>(s.map.cols) * static_cast<size_t>(s.map.rows)) {
-        snprintf(buf, sizeof(buf), ",\"map\":{\"step\":%d,\"cols\":%d,\"rows\":%d,\"cells\":\"", s.map.step, s.map.cols, s.map.rows);
+    // as it was, which is the backward compatibility the feature rides on). A raster
+    // denser than the wire carries (#202 SAMPLE_STEP 1 or 2) arrives regrouped onto
+    // the coarse grid that fits (fitMapForWire, #240): the readings keep flowing and
+    // the map keeps painting, at the coarse grid's own step.
+    const MotionMap wireMap = fitMapForWire(s.map);
+    if (wireMap.valid && wireMap.step > 0 && wireMap.cols > 0 && wireMap.rows > 0 &&
+        wireMap.cells.size() == static_cast<size_t>(wireMap.cols) * static_cast<size_t>(wireMap.rows)) {
+        snprintf(buf, sizeof(buf), ",\"map\":{\"step\":%d,\"cols\":%d,\"rows\":%d,\"cells\":\"", wireMap.step, wireMap.cols, wireMap.rows);
         out += buf;
-        appendBase64(out, s.map.cells);
+        appendBase64(out, wireMap.cells);
         out += "\"}";
     }
     out += "}";
@@ -281,13 +352,20 @@ inline std::string buildStatusJson(const Config& cfg, const Snapshot& s, uint32_
              (unsigned)link.frames, (unsigned)link.jpegFails, (unsigned)link.reconnects, (unsigned)link.heap);
     out += buf;
     out += "}";
+
+    // The readings must always go out (#240): the regrouping keeps the map inside the budget, and
+    // this guard keeps the WHOLE status under the relay's cap even if something around the map ever
+    // grows - a status that cannot fit is refused by the relay, so the map is the part that gives
+    // way, never the readings.
+    if (out.size() > MAX_STATUS_BYTES) stripMapKey(out);
     return out;
 }
 
 // ── The wire format ──────────────────────────────────────────────────────
+//
+// MAX_STATUS_BYTES and MAX_JPEG_BYTES live up with the motion map's budget
+// above (the regrouping judges them); MSG_FRAME is the message type.
 
-constexpr size_t MAX_STATUS_BYTES = 2048;       // the relay refuses more (detectorlink.js MAX_STATUS_BYTES)
-constexpr size_t MAX_JPEG_BYTES = 16 * 1024;    // ... and a bigger picture (MAX_JPEG_BYTES)
 constexpr uint8_t MSG_FRAME = 1;
 
 // One message as it travels on the wire: [4-byte length][1][2-byte status length][status][JPEG].
@@ -938,7 +1016,7 @@ public:
     UplinkSession(const UplinkConfig& cfg, IUplinkEnv& env)
         : cfg_(cfg), env_(env), policy_(cfg.minFrameGapMs, cfg.heartbeatMs), state_(State::WaitingForWifi),
           frame_(cfg.frameBytes, 0), attempts_(0), failures_(0), retryAt_(0), answerDeadline_(0),
-          connectedAt_(0), picturesThisConnection_(0), firstPictureLogged_(false) {}
+          connectedAt_(0), picturesThisConnection_(0), firstPictureLogged_(false), mapRegroupLogged_(false) {}
 
     // The live view ended (nobody is watching): close the connection on purpose and rest. Nothing is counted
     // or logged as a failure; the next step() opens a fresh connection and sends at once (the view is back).
@@ -1076,6 +1154,7 @@ private:
         failures_ = 0;
         picturesThisConnection_ = 0;
         firstPictureLogged_ = false;
+        mapRegroupLogged_ = false;
         policy_.reset();
         unsigned fps = cfg_.minFrameGapMs > 0 ? (unsigned)(1000 / cfg_.minFrameGapMs) : 0;
         log(Level::Info, "uplink to the relay at " + relayAddress() + " is up (attempt " + std::to_string((unsigned)attempts_) +
@@ -1109,6 +1188,18 @@ private:
         bool valid = env_.takeSnapshot(snap, frame_.data(), policy_.sentSeq());
         SendPolicy::Decision d = policy_.decide(now, valid, snap.seq);
         if (d == SendPolicy::Nothing) return;
+
+        // Say ONCE per connection when the motion map rides regrouped (#240): the setting and the
+        // readings are unchanged, only the map's grid is coarser than the sampler's, and someone
+        // staring at a raster they set to 1 should not have to find that out from the docs.
+        if (snap.map.valid && snap.map.cells.size() > MAX_MAP_CELLS && !mapRegroupLogged_) {
+            mapRegroupLogged_ = true;
+            const MotionMap coarse = fitMapForWire(snap.map);
+            log(Level::Info, "the motion map's raster (" + std::to_string(snap.map.cols) + "x" + std::to_string(snap.map.rows) +
+                             " at step " + std::to_string(snap.map.step) + ") is denser than the readings can carry; it is regrouped to " +
+                             std::to_string(coarse.cols) + "x" + std::to_string(coarse.rows) + " at step " + std::to_string(coarse.step) +
+                             " (the strongest change per cell) until the raster is coarser");
+        }
 
         std::string jpeg;
         bool picture = false;
@@ -1168,6 +1259,7 @@ private:
     uint32_t connectedAt_;
     uint32_t picturesThisConnection_;
     bool firstPictureLogged_;
+    bool mapRegroupLogged_;      // #240: the once-per-connection note that the motion map rides regrouped
 };
 
 }  // namespace person_report
