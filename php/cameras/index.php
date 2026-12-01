@@ -336,9 +336,10 @@ $areaRule = (require __DIR__ . '/lib/device_schema.php')['detector']['rules']['m
   .det-pic { position: relative; flex: 0 0 auto; width: 192px; height: 192px; background: #000; border: 1px solid var(--border); }
   .det-pic img { width: 100%; height: 100%; display: block; image-rendering: pixelated; object-fit: contain; }
   /* The motion map (#169, MOTION_MAP): the detector's motion raster painted over its picture - every
-     cell that moved, coloured green → yellow → red by how strongly it moved. The canvas is the
-     picture's own 96x96 raster scaled up, so each cell lands exactly on the picture; clicks pass
-     through (the motion area stays draggable). */
+     cell that moved, coloured green → yellow → red by how strongly it moved, and painted as solid as
+     it moved (#276: the transparency IS the motion - a hard-hit cell is nearly opaque, a barely-moving
+     one almost invisible). The canvas is the picture's own 96x96 raster scaled up, so each cell lands
+     exactly on the picture; clicks pass through (the motion area stays draggable). */
   .det-map { position: absolute; left: 0; top: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
   .det-map[hidden] { display: none; }
   .det-row.offline .det-map { display: none; }
@@ -584,7 +585,7 @@ $areaRule = (require __DIR__ . '/lib/device_schema.php')['detector']['rules']['m
       <div class="det-row offline" id="det-<?= $camId ?>" data-cam="<?= $camId ?>">
         <div class="det-pic">
           <img data-cam="<?= $camId ?>" id="detimg-<?= $camId ?>" alt="person detector view of <?= $camName ?>">
-          <canvas class="det-map" id="detmap-<?= $camId ?>" width="<?= (int) $areaRule['frame'] ?>" height="<?= (int) $areaRule['frame'] ?>" hidden title="Motion map (MOTION_MAP): every raster cell that moved is painted over the picture, green = a little, red = a lot."></canvas>
+          <canvas class="det-map" id="detmap-<?= $camId ?>" width="<?= (int) $areaRule['frame'] ?>" height="<?= (int) $areaRule['frame'] ?>" hidden title="Motion map (MOTION_MAP): every raster cell that moved is painted over the picture, green = a little, red = a lot, and the stronger the motion the more solid the colour."></canvas>
           <div class="det-area" id="detarea-<?= $camId ?>" data-cam="<?= $camId ?>" hidden title="Motion area: only motion inside this rectangle counts. Drag it to move it, drag an edge or corner to resize it, then APPLY.">
             <?php foreach (['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as $h): ?><span class="h h-<?= $h ?>" data-h="<?= $h ?>"></span><?php endforeach; ?>
           </div>
@@ -1459,9 +1460,11 @@ $areaRule = (require __DIR__ . '/lib/device_schema.php')['detector']['rules']['m
   // The motion map (#169, MOTION_MAP): the detector's raster of per-cell change, painted over its picture.
   // scene.map = { step, cols, rows, cells } - cells the row-major bytes as standard base64 (the relay has
   // already checked the shape); no map (the setting is off, the default) hides the canvas again. Each cell
-  // with a change gets one opaque-ish square: the colour runs green → yellow → red as the change grows
-  // (v = byte/255) and the stronger a cell moved the more solid it is painted, so "where" is the patch of
-  // colour and "how strong" is how hot and solid it reads. The canvas is the picture's own raster scaled
+  // with a change gets one square: the colour runs green → yellow → red as the change grows
+  // (v = byte/255) and the square's transparency follows the very same reading (#276) - the more a cell
+  // moved the more solid it is painted (alpha 0.9 at the strongest, falling linearly to invisible at a
+  // whisper of motion), so the motioning area shows on the picture coloured exactly as much as the
+  // motion that happened there. The canvas is the picture's own raster scaled
   // up (image-rendering: pixelated), so every cell lands exactly on the picture it came from.
   function renderMotionMap(id, map) {
     const cv = detEl('map', id);
@@ -1484,11 +1487,12 @@ $areaRule = (require __DIR__ . '/lib/device_schema.php')['detector']['rules']['m
       for (let col = 0; col < map.cols; col++) {
         const v = bytes.charCodeAt(row * map.cols + col) / 255;
         if (v <= 0) continue;
-        // green (a little) → yellow → red (a lot)
+        // green (a little) → yellow → red (a lot); the transparency is the same reading (#276):
+        // the more the cell moved the more solid the square (0.9 at the strongest, invisible at ~0)
         const r = Math.round(80 + 175 * Math.min(1, v * 2));
         const g = Math.round(220 - 200 * v);
         const b = 0;
-        ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + (0.35 + 0.55 * v).toFixed(2) + ')';
+        ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + (0.9 * v).toFixed(2) + ')';
         ctx.fillRect(col * step, row * step, step, step);
       }
     }
@@ -1824,7 +1828,7 @@ $areaRule = (require __DIR__ . '/lib/device_schema.php')['detector']['rules']['m
     // The motion map (#169, MOTION_MAP): the raster cells that moved, painted over the picture
     // (hidden again when the detector does not send one - the setting is off, the default).
     renderMotionMap(id, sc.map);
-    setDetSub(id, 'motionmap', sc.map ? 'motion map on (each moved raster cell is painted on the picture, green = a little, red = a lot)' : '');
+    setDetSub(id, 'motionmap', sc.map ? 'motion map on (each moved raster cell is painted on the picture, green = a little, red = a lot, the stronger the motion the more solid the colour)' : '');
 
     // Human score (null while the model is paused: dark / still)
     const hasScore = pe.score !== null && pe.score !== undefined;

@@ -612,6 +612,12 @@ fi
 #   - tests/dom/test_wifi_dom.js: the Wi-Fi chips on the real dashboard page in jsdom — a chip per camera and a
 #     line per detector (a resting one too), a hostile network name shown as text only, chips following the data.
 #     Needs php and jsdom. Override the port with E2E_WIFIDOM_PORT (and the next one up).
+#   - tests/dom/test_motion_map_dom.js: the motion map (#169, MOTION_MAP) on the real dashboard page in jsdom,
+#     about how its cells are painted (#276) — the transparency of a cell's square is the motion the cell
+#     reported (strongest byte 0.90, a whisper invisible), the #169 colour ramp unchanged, no-motion cells
+#     not painted, the map hiding and clearing when the readings stop carrying it, the malformed-shape and
+#     junk-base64 refusals, the no-step fallback grid, a canvas-less DOM surviving (#247), and the tooltip /
+#     MOTION line saying the rule. Needs php and jsdom. Override the port with E2E_MAPDOM_PORT.
 #   - tests/dom/test_sound_library_dom.js: the alarm sound library of the settings page in jsdom, against a scripted
 #     fetch — the list, hostile names shown as text, PLAY / ON RELAY / DELETE / UPLOAD and what each asks of the server
 #     and says when it is refused. Needs jsdom.
@@ -1050,6 +1056,16 @@ else
     # test says SKIP if that was not possible
     ensure_npm_deps "$ROOT_DIR/tests/dom" "the DOM test (jsdom)"
     run_node_e2e "$ROOT_DIR/tests/dom/test_index_dom.js"
+    [ $? -ne 0 ] && overall_status=1
+fi
+
+heading "DOM (#276: the motion map paints its cells as solid as they moved) test"
+if ! command -v node >/dev/null 2>&1; then
+    echo "FAIL: node not found on PATH"
+    overall_status=1
+else
+    ensure_npm_deps "$ROOT_DIR/tests/dom" "the DOM test (jsdom)"
+    run_node_e2e "$ROOT_DIR/tests/dom/test_motion_map_dom.js"
     [ $? -ne 0 ] && overall_status=1
 fi
 
