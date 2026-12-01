@@ -45,7 +45,12 @@ load_sketch_build_settings() {
 # (for a machine that manages its own, and for the tests with a fake arduino-cli).
 #
 # SKETCH_TOOLCHAIN_DIR  where the pinned core lives (default: ~/.cache/espcamsys-toolchain); the first run
-#                       downloads it (several hundred MB), later runs find it there.
+#                       downloads it and the download is BIG: the pinned esp32 core pulls every platform
+#                       tool of its toolsDependencies - roughly 1.7-1.8 GB of archives for esp32:esp32@3.3.x
+#                       on linux x86_64, of which only about a quarter is actually needed for the esp32cam
+#                       build (the number drifts with the espressif board index; measured 2026-12-01, #239) -
+#                       and the cache also keeps the unpacked tool trees plus arduino-cli's staging copies of
+#                       the archives. Later runs find the core installed and download nothing.
 #
 # Returns 0 when the pinned core is installed; otherwise prints why and returns 1.
 ensure_pinned_toolchain() {
