@@ -14,7 +14,7 @@ fi
 
 echo "== Installing relay prerequisites =="
 apt-get update
-apt-get install -y ca-certificates curl git ffmpeg python3
+apt-get install -y ca-certificates curl git ffmpeg python3 openssl
 
 if ! command -v node >/dev/null 2>&1; then
   echo "Installing Node.js LTS..."
@@ -44,12 +44,14 @@ s = s.replace("controlKey: ''", "controlKey: '" + os.environ["CONTROL_KEY"] + "'
 p.write_text(s)
 PY
   chmod 600 "$INSTALL_DIR/config.js"
+  unset CAM_KEY CONTROL_KEY
   echo
-  echo "IMPORTANT: Camera API key (configure the same API_KEY on every ESP32-CAM):"
-  echo "$CAM_KEY"
-  echo
-  echo "Dashboard control key (the dashboard installer can read it from $INSTALL_DIR/config.js):"
-  echo "$CONTROL_KEY"
+  echo "Two random keys were generated and stored in $INSTALL_DIR/config.js (mode 600)."
+  echo "They are NOT printed here, so they cannot leak into terminal scrollback or pasted logs."
+  echo "Show them only when you need them:"
+  echo "  sudo grep -E 'camKey|controlKey' $INSTALL_DIR/config.js"
+  echo "  camKey     -> configure the same API_KEY on every ESP32-CAM"
+  echo "  controlKey -> used by the dashboard (relay_control_key in its config.php)"
 else
   echo "Existing $INSTALL_DIR/config.js found; keeping it and its keys."
   cp -a "$TMP_DIR/repo/nodejs/camera-relay/." "$INSTALL_DIR/"
@@ -68,7 +70,14 @@ chown -R camrelay:camrelay "$INSTALL_DIR"
 chmod 600 "$INSTALL_DIR/config.js"
 
 echo "== Installing Node dependencies =="
-runuser -u camrelay -- sh -c "cd '$INSTALL_DIR' && npm install --omit=dev"
+# The camrelay system user has no home directory, so npm cannot create ~/.npm
+# (EACCES: mkdir '/home/camrelay'). Give npm a throw-away HOME and cache instead.
+NPM_HOME="$(mktemp -d)"
+chown camrelay:camrelay "$NPM_HOME"
+trap 'rm -rf "$TMP_DIR" "$NPM_HOME"' EXIT
+runuser -u camrelay -- env HOME="$NPM_HOME" npm_config_cache="$NPM_HOME/.npm" \
+  npm_config_update_notifier=false \
+  sh -c "cd '$INSTALL_DIR' && npm install --omit=dev --no-audit --no-fund"
 
 cat > "$SERVICE" <<'UNIT'
 [Unit]
