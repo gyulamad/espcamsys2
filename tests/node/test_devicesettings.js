@@ -163,9 +163,17 @@ test('queueChange: queues one change, a newer one replaces it, an empty line can
   assertTrue(a.state !== ds.emptyState() && ds.emptyState().pending === null, 'inputs are not modified');
 });
 
-test('changeReply: "<number>\\n<line>\\n" while queued, null otherwise', () => {
-  assertEqual(ds.changeReply(ds.emptyState()), null);
+test('changeReply: "<number>\\n<line>\\n" while queued, null when the board is known and nothing waits', () => {
+  const known = ds.applyReport(ds.emptyState(), { rev: '0', result: 'boot', message: '', line: 'A=0' }, 1);
+  assertEqual(ds.changeReply(known), null);
   assertEqual(ds.changeReply(ds.queueChange(ds.emptyState(), 'A=1', 7, '').state), '7\nA=1\n');
+});
+
+test('resync: a board the relay has no report from is asked for one, and its answer is not shown as a change', () => {
+  assertEqual(ds.changeReply(ds.emptyState()), '0\nRELAY_RESYNC=1\n');
+  const s = ds.applyReport(ds.emptyState(), { rev: ds.RESYNC_REV, result: 'rejected', message: 'unknown setting', line: 'A=0' }, 5);
+  assertEqual([s.reported, s.last, s.pending], [{ line: 'A=0', at: 5 }, null, null]);
+  assertEqual([ds.commandRefusal(s), ds.changeReply(s)], [null, null]);
 });
 
 test('applyReport: a boot report only refreshes what the board holds', () => {

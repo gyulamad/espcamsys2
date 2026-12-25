@@ -1884,6 +1884,7 @@ app.get('/device-settings/:type/:id/change', requireCameraKeyForDevice, checkDev
   const now = Date.now();
   const reply = devicesettings.changeReply(state, now);
   if (reply === null) return res.status(404).type('text/plain').send('nothing queued');
+  if (reply === devicesettings.RESYNC_REPLY) return res.type('text/plain').send(reply);   // nothing queued by anybody
   if (deviceSettingsLogGate.check(`${id}:change`, state.pending.rev, now)) {
     const command = devicesettings.commandOf(state.pending);
     relayLog('INFO', command
@@ -1903,7 +1904,7 @@ app.post('/device-settings/:type/:id/report', requireCameraKeyForDevice, checkDe
     relayLog('ERROR', `could not save the settings state of ${id}: ${errorMessage(err)}`, { sender: id });
     return res.status(500).json({ error: 'could not save the state' });
   }
-  if (rep.result === 'boot') relayLog('INFO', `${id} (${type}) reported its settings (${Object.keys(devicesettings.parseSettingsLine(rep.line)).length} stored)`, { sender: id });
+  if (rep.result === 'boot' || rep.rev === devicesettings.RESYNC_REV) relayLog('INFO', `${id} (${type}) reported its settings (${Object.keys(devicesettings.parseSettingsLine(rep.line)).length} stored)`, { sender: id });
   else relayLog(rep.result === 'applied' ? 'INFO' : 'WARN', `${id} (${type}) ${rep.result} the settings change ${rep.rev}: ${rep.message}`, { sender: id });
   return res.json({ ok: true });
 });

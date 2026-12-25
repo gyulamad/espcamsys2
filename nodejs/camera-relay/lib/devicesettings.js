@@ -246,7 +246,7 @@ function queueChange(state, line, nowMs, by) {
 // older, replaced change must not cancel the newer one).
 function applyReport(state, rep, nowMs) {
   const next = { ...state, reported: { line: rep.line, at: nowMs } };
-  if (rep.result === 'boot') return next;
+  if (rep.result === 'boot' || rep.rev === RESYNC_REV) return next;   // nobody asked for a change
   next.last = { rev: rep.rev, result: rep.result, message: rep.message, at: nowMs };
   if (state.pending && state.pending.rev === rep.rev) next.pending = null;
   return next;
@@ -302,8 +302,19 @@ function commandRefusal(state) {
 // For the board: what to answer to "is a change queued?" -> `<rev>\n<line>\n` or null.
 function changeReply(state, nowMs) {
   const p = livePending(state, nowMs);
-  return p ? `${p.rev}\n${p.line}\n` : null;
+  if (p) return `${p.rev}\n${p.line}\n`;
+  return state.reported ? null : RESYNC_REPLY;
 }
+
+// ── Asking a board for its settings again ──
+//
+// A board reports its settings once per start. A relay that has lost its state files (a reinstall) would
+// therefore know nothing about a board that keeps running, and refuse to restart it. Every board does
+// report back after ANY queued line, so the relay sends one no board can apply (not a setting name of any
+// firmware): the board changes nothing, does not restart, and answers with its settings. Change number "0"
+// is never given to a real change (nextRev), which is how the answer is recognised.
+const RESYNC_REV = '0';
+const RESYNC_REPLY = `${RESYNC_REV}\nRELAY_RESYNC=1\n`;
 
 // For the dashboard. The queued line's VALUES are not included (names only), the same rule as the log.
 // A command shows as `command: 'reboot'` (and no keys).
@@ -348,6 +359,7 @@ function setupModeDevices(entries) {
 }
 
 module.exports = {
+  RESYNC_REV, RESYNC_REPLY,
   TYPES, MAX_LINE, isType, isId, parseNeed, checkStagedLine, keyNames, fileFor, pickStaged, FetchLogGate,
   MAX_REPORT_LINE, stateFile, emptyState, parseState, parseSettingsLine, parseReportBody, nextRev, queueChange, applyReport, changeReply, viewState,
   COMMAND_LINES, COMMAND_TTL_MS, commandOf, livePending, queueCommand, commandRefusal,
