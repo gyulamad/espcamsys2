@@ -2595,4 +2595,11 @@ camtest_test('buildScheduleRequest: nonsense never reaches the relay', function 
     camtest_assert_true($r['ok'] === true, 'an empty entries list is a valid "remove the schedule"');
 });
 
+camtest_test('every dashboard setting can be saved in settings.json and read back', function () {
+    foreach (CamLogic::dashboardFields() as $f) {
+        camtest_assert_true(in_array($f['key'], CamLogic::CONFIG_OVERRIDE_KEYS, true), $f['key']);
+    }
+    camtest_assert_equal(CamLogic::sanitizeOverrides(['timezone' => 'Europe/Budapest']), ['timezone' => 'Europe/Budapest']);
+});
+
 exit(camtest_summarize());

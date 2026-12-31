@@ -1445,7 +1445,7 @@ class CamLogic
     // edited). What the settings pages change is kept in a small JSON file the web server may write —
     // not code, so a bug can never turn it into code that runs — and laid over config.php when the
     // config is loaded. Only these keys can be overridden; anything else in the file is ignored.
-    const CONFIG_OVERRIDE_KEYS = ['auth_user', 'auth_pass', 'relay_url', 'relay_control_key', 'record_seconds', 'switch_off_minutes', 'slideshow_seconds', 'dev_mode', 'cameras'];
+    const CONFIG_OVERRIDE_KEYS = ['auth_user', 'auth_pass', 'relay_url', 'relay_control_key', 'record_seconds', 'switch_off_minutes', 'slideshow_seconds', 'timezone', 'dev_mode', 'cameras'];
 
     // What of a decoded settings.json may be used: only the known keys, each with the right type, and
     // cameras with a valid id. Anything else is dropped, so a damaged or tampered file can neither add
@@ -1456,7 +1456,7 @@ class CamLogic
             return [];
         }
         $out = [];
-        foreach (['auth_user', 'auth_pass', 'relay_url', 'relay_control_key'] as $k) {
+        foreach (['auth_user', 'auth_pass', 'relay_url', 'relay_control_key', 'timezone'] as $k) {
             if (isset($decoded[$k]) && is_string($decoded[$k])) {
                 $out[$k] = $decoded[$k];
             }
