@@ -224,6 +224,64 @@ CASE_CAMRELAY_DIR="$INSTALL" run_deploy --dry-run
 reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"; commit_change nodejs/camera-relay/server.js
 CASE_CAMRELAY_DIR=""
 
+# ── 6c. the installed-copy stamp: a deploy that recorded a revision without the
+# copy cannot leave the installed relay stale forever (#218 D6) ─────────────
+# The stamp is written at copy time; when nodejs/ has changed since it, the relay
+# part joins the plan even when the changed-file diff says nothing changed. That
+# is how the #218 recording-schedule 404 survived deploys and reboots: a broken
+# run recorded the new revision while /opt/camrelay kept the old code, and no
+# later diff ever named nodejs/ again.
+fresh_with nodejs/camera-relay/server.js
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy
+[ $rc -eq 0 ] && [ "$(cat "$INSTALL/.installed-rev")" = "$(git -C "$SB" rev-parse HEAD)" ]
+check "relay stamp: the installed folder is stamped with the revision it received" $?
+commit_change php/cameras/index.php
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy
+[ $rc -eq 0 ] && [ "$(cat "$INSTALL/.installed-rev")" = "$(git -C "$SB" rev-parse HEAD~1)" ] && hasnt "$LOG" "/restart"
+check "relay stamp: a php-only deploy copies nothing and keeps the stamp" $?
+commit_change nodejs/camera-relay/server.js   # the burn: the marker jumps past a nodejs change
+git -C "$SB" rev-parse HEAD > "$SB/.deployed-rev"
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy
+[ $rc -eq 0 ] && has "$OUT" "nodejs/ changed since the installed copy was stamped" \
+    && has "$LOG" "curl POST http://relay.test:8080/restart" \
+    && cmp -s "$INSTALL/server.js" "$SB/nodejs/camera-relay/server.js" \
+    && [ "$(cat "$INSTALL/.installed-rev")" = "$(git -C "$SB" rev-parse HEAD)" ]
+check "relay stamp: a no-diff deploy with a stale stamp copies and restarts anyway" $?
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy       # healed: the next deploy is quiet again
+[ $rc -eq 0 ] && [ ! -s "$LOG" ] && has "$OUT" "nothing to do"
+check "relay stamp: after the forced copy the deploy is quiet again" $?
+commit_change nodejs/camera-relay/server.js   # stale again, with a php change on top
+git -C "$SB" rev-parse HEAD > "$SB/.deployed-rev"
+commit_change php/cameras/index.php
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy       # the diff says php only, the stale stamp adds the relay
+[ $rc -eq 0 ] && called "$LOG" deploy.sh && has "$LOG" "curl POST http://relay.test:8080/restart" \
+    && before "$LOG" "deploy.sh" "curl POST" && has "$OUT" "nodejs/ changed since the installed copy was stamped"
+check "relay stamp: a stale stamp adds the relay to a php-only deploy, order kept" $?
+rm -f "$INSTALL/.installed-rev"
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy       # no diff, no stamp: nothing comparable
+[ $rc -eq 0 ] && [ ! -s "$LOG" ] && has "$OUT" "nothing to do"
+check "relay stamp: an unstamped (legacy) install forces nothing - --all stays the unblock" $?
+printf 'not-a-revision\n' > "$INSTALL/.installed-rev"
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy
+[ $rc -eq 0 ] && has "$OUT" "stamped with an unknown revision" && has "$LOG" "curl POST http://relay.test:8080/restart" \
+    && [ "$(cat "$INSTALL/.installed-rev")" = "$(git -C "$SB" rev-parse HEAD)" ]
+check "relay stamp: an unreadable stamp forces the copy once and is rewritten" $?
+reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"; commit_change nodejs/camera-relay/server.js
+echo "wip" >> "$SB/nodejs/camera-relay/server.js"
+PREV_STAMP="$(cat "$INSTALL/.installed-rev")"
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy
+[ $rc -eq 0 ] && has "$OUT" "the installed copy is not stamped" && [ "$(cat "$INSTALL/.installed-rev")" = "$PREV_STAMP" ]
+check "relay stamp: a dirty tree copies without stamping (the copied code is not a revision)" $?
+git -C "$SB" checkout -q -- .
+reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"; commit_change nodejs/camera-relay/server.js
+git -C "$SB" rev-parse HEAD > "$SB/.deployed-rev"   # burn, then look, don't touch
+printf '%s\n' "$BASE_REV" > "$INSTALL/.installed-rev"   # a stale but valid stamp
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy --dry-run
+[ $rc -eq 0 ] && has "$OUT" "DRY RUN" && has "$OUT" "nodejs/ changed since the installed copy was stamped" \
+    && [ ! -s "$LOG" ] && [ "$(cat "$INSTALL/.installed-rev")" = "$BASE_REV" ]
+check "relay stamp: a dry run shows the forced relay, copies and restarts nothing" $?
+CASE_CAMRELAY_DIR=""
+
 # ── 7. everything, in order ──────────────────────────────────────────────
 reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"
 commit_change php/cameras/index.php $REC/settings_schema.h nodejs/camera-relay/server.js

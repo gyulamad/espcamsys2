@@ -26,11 +26,16 @@
 #   5. nodejs/ changed
 #                     copy nodejs/camera-relay over the installed relay folder
 #                     (config.js, keys and state stay; the folder is detected
-#                     from the camrelay.service unit, CAMRELAY_DIR overrides),
+#                     from the camrelay.service unit, CAMRELAY_DIR overrides)
+#                     and stamp the folder with the revision it received,
 #                     then npm ci (if the packages changed), then POST /restart,
 #                     then wait for the relay. The copy is the part that puts
 #                     the new code where the restart can run it - DEPLOY.md,
-#                     "Updating the system".
+#                     "Updating the system". A later deploy copies again (even
+#                     when the diff says nothing changed) when nodejs/ has
+#                     changed since the installed folder's stamp: a run that
+#                     recorded a revision without the copy cannot leave the
+#                     installed relay stale forever (#218).
 #
 # "Changed" is compared with the version that was last deployed (the revision in .deployed-rev,
 # written at the end of a good run); the first time, with the version the Pi had before the pull:
@@ -117,6 +122,7 @@ check_branch_name() {
 
 # ── what changed ─────────────────────────────────────────────────────────
 BASE=""; BASE_SOURCE=""; PRE_PULL_HEAD=""; TARGET_REV=""
+RELAY_FORCE_REASON=""   # why the relay part joined the plan against the diff (stale stamp)
 
 commit_of() { git rev-parse --verify --quiet "$1^{commit}"; }   # commit_of REF: the commit, or nothing
 
@@ -200,6 +206,7 @@ print_plan() {
     heading "Deploy plan"
     if [ "$ALL" = 1 ]; then echo "   everything (--all)"; else echo "   compared with ${BASE:0:12}, ${BASE_SOURCE}"; fi
     echo "   to deploy: $(plan_summary)"
+    [ -n "$RELAY_FORCE_REASON" ] && echo "   $RELAY_FORCE_REASON"
     [ "$DRY_RUN" = 1 ] && echo "   DRY RUN: nothing will be changed"
     return 0
 }
@@ -401,6 +408,65 @@ copy_relay_code() {
     fi
 }
 
+# installed_stamp_rev DIR — the revision whose code the installed folder holds
+# (written by stamp_installed_copy at copy time), or nothing when the folder is
+# missing or unstamped (an install made before this version, or by
+# install-relay.sh: nothing to compare there).
+installed_stamp_rev() {
+    local dir="$1"
+    [ -d "$dir" ] || return 1
+    [ -s "$dir/.installed-rev" ] || return 1
+    head -n 1 "$dir/.installed-rev"
+}
+
+# stamp_installed_copy DIR — record in the installed folder which revision's code
+# it received. force_relay_for_stale_stamp compares against it on every deploy:
+# .deployed-rev only says what a past run DID, so a run that recorded a revision
+# without the copy (the #218 relay 404: deploys kept restarting the old
+# /opt/camrelay while the marker advanced) would otherwise never be corrected by
+# a diff-based deploy. Not for a dirty tree: the copied code is then not any
+# revision, and a wrong stamp would hide a stale folder (the next clean deploy
+# stamps it).
+stamp_installed_copy() {
+    local dest="$1" rev
+    [ "$dest" = "$ROOT_DIR" ] && { echo "   (the install folder is this repository copy - not stamped)"; return 0; }
+    if ! tree_is_clean; then
+        echo "   (uncommitted changes: the installed copy is not stamped)"
+        return 0
+    fi
+    rev="$(git rev-parse HEAD)" || return 1
+    if [ -w "$dest" ]; then
+        printf '%s\n' "$rev" > "$dest/.installed-rev" || return 1
+    else
+        printf '%s\n' "$rev" | sudo tee "$dest/.installed-rev" >/dev/null || return 1
+    fi
+    echo "   stamped $dest/.installed-rev = ${rev:0:12}"
+    return 0
+}
+
+# force_relay_for_stale_stamp — run after load_plan: with a stamped installed
+# folder whose stamp is older than the tree's nodejs/ code (or holds an unknown
+# revision), the relay part joins the plan whatever the changed-file diff said.
+# Without a stamp nothing can be compared, so nothing is forced - --all stays
+# the way to bring such a folder up to date (DEPLOY.md).
+force_relay_for_stale_stamp() {
+    local dir stamp
+    [ "$PLAN_RELAY" = 0 ] || return 0
+    dir="$(relay_install_dir)"
+    [ -d "$dir" ] || return 0
+    stamp="$(installed_stamp_rev "$dir")" || return 0
+    if ! commit_of "$stamp" >/dev/null; then
+        PLAN_RELAY=1
+        RELAY_FORCE_REASON="relay: the installed copy at $dir is stamped with an unknown revision - copying to be sure"
+        return 0
+    fi
+    if [ -n "$(git -c core.quotepath=off diff --name-only --relative "$stamp" ${TARGET_REV:+"$TARGET_REV"} -- nodejs/)" ]; then
+        PLAN_RELAY=1
+        RELAY_FORCE_REASON="relay: nodejs/ changed since the installed copy was stamped (${stamp:0:12}) - copying whatever the diff said"
+    fi
+    return 0
+}
+
 step_relay() {
     local code dest
     [ "$PLAN_RELAY" = 1 ] || return 0
@@ -410,6 +476,7 @@ step_relay() {
     if [ -d "$dest" ]; then
         echo "   copying nodejs/camera-relay over $dest (config.js, keys and state stay)"
         copy_relay_code "$dest" || { echo "deploy_all: could not copy the relay code to $dest - the relay was not restarted (re-run install-relay.sh if the folder is gone)" >&2; return 1; }
+        stamp_installed_copy "$dest" || { echo "deploy_all: could not stamp the installed copy at $dest - the relay was not restarted (the next deploy cannot tell what the folder holds)" >&2; return 1; }
     else
         echo "   no installed relay folder at $dest (override with CAMRELAY_DIR) - assuming the relay runs from this repository copy"
     fi
@@ -436,6 +503,7 @@ main() {
     pull_branch
     resolve_baseline
     load_plan
+    force_relay_for_stale_stamp
     print_plan
     if plan_is_empty; then
         echo "   nothing to do"
