@@ -6,7 +6,7 @@
 
 The system has three parts that are updated together, in this order:
 
-1. **The relay** (`nodejs/camera-relay/`): copy the new folder over the old one and **restart the relay process** — copying files does not change the running one. Firmware works with an older relay in most cases (each feature's notes below say when not), but the reverse is not always true: update the relay first.
+1. **The relay** (`nodejs/camera-relay/`): copy the new folder over the old one and **restart the relay process** — copying files does not change the running one. `./deploy_all.sh` does both for you (it detects the installed folder from the `camrelay.service` unit, `CAMRELAY_DIR` overrides); by hand it is `sudo cp -a nodejs/camera-relay/. /opt/camrelay/` (config.js, keys and state stay) and then restart. Firmware works with an older relay in most cases (each feature's notes below say when not), but the reverse is not always true: update the relay first.
 2. **The dashboard** (`php/cameras/`): run `sudo ./deploy.sh` from the repo root.
 3. **The boards** (firmware): reflash with a cable, or publish over the air with `./ota-deploy.sh` (below).
 

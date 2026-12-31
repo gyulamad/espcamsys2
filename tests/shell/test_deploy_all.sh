@@ -145,6 +145,7 @@ run_deploy() {   # run_deploy ARGS... — sets rc; the log of the fakes is $LOG,
     (cd "$SB" && umask "${CASE_UMASK:-0022}" && PATH="$BIN:$PATH" FAKE_LOG="$LOG" FAKE_ARGV="$TMP/argv.log" \
         FAKE_UMASK_LOG="$TMP/umask.log" FAKE_HDRMODE="$TMP/hdrmode.log" \
         DEPLOY_RESTART_PAUSE=0 DEPLOY_POLL_SECONDS=1 DEPLOY_RELAY_WAIT="${CASE_RELAY_WAIT:-3}" \
+        CAMRELAY_DIR="${CASE_CAMRELAY_DIR:-}" \
         bash ./deploy_all.sh "$@") > "$OUT" 2>&1
     rc=$?
 }
@@ -196,9 +197,32 @@ reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"; commit_change nodejs/came
 run_deploy
 [ $rc -eq 0 ] && has "$LOG" "curl POST http://relay.test:8080/restart" && has "$LOG" "curl GET http://relay.test:8080/ota/status" && hasnt "$LOG" "npm" && hasnt "$LOG" "ota-deploy.sh"
 check "relay only: restarted through POST /restart, then asked until it answers; no npm, no firmware" $?
+has "$OUT" "no installed relay folder at /opt/camrelay"; check "relay only: without an installed folder the copy says so and the restart still runs" $?
 commit_change nodejs/camera-relay/package.json
 run_deploy
 [ $rc -eq 0 ] && before "$LOG" "npm ci" "curl POST"; check "relay packages changed: npm ci before the restart" $?
+
+# ── 6b. the relay copy: the new code lands in the INSTALLED relay folder before the restart ──
+# The restart alone re-runs the old code (the running relay serves its own folder), so a relay
+# release that skipped the copy left the dashboard calling routes the old relay does not have —
+# the bare 404 the settings panel showed for the #218 recording schedule.
+INSTALL="$TMP/relay-install"; mkdir -p "$INSTALL"
+printf 'OLD RELAY\n' > "$INSTALL/server.js"
+printf '{"controlKey":"installed-secret"}\n' > "$INSTALL/config.js"; chmod 600 "$INSTALL/config.js"
+printf 'RELAY STATE\n' > "$INSTALL/recording-schedule.json"
+fresh_with nodejs/camera-relay/server.js
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy
+[ $rc -eq 0 ] && has "$OUT" "copying nodejs/camera-relay over $INSTALL" && has "$LOG" "curl POST http://relay.test:8080/restart"
+check "relay install dir: the code is copied over it and the relay restarts" $?
+cmp -s "$INSTALL/server.js" "$SB/nodejs/camera-relay/server.js"; check "relay install dir: the installed server.js is the repository's copy now" $?
+[ "$(cat "$INSTALL/config.js")" = '{"controlKey":"installed-secret"}' ] && [ "$(stat -c %a "$INSTALL/config.js")" = 600 ]; check "relay install dir: config.js and its 600 stay" $?
+[ "$(cat "$INSTALL/recording-schedule.json")" = "RELAY STATE" ]; check "relay install dir: the relay's state files stay" $?
+before "$OUT" "copying nodejs/camera-relay" "the relay is back"; check "relay install dir: the copy is done before the restart round" $?
+printf 'OLD RELAY\n' > "$INSTALL/server.js"   # back to an outdated install for the dry run
+CASE_CAMRELAY_DIR="$INSTALL" run_deploy --dry-run
+[ "$(cat "$INSTALL/server.js")" = "OLD RELAY" ]; check "relay install dir: a dry run copies nothing" $?
+reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"; commit_change nodejs/camera-relay/server.js
+CASE_CAMRELAY_DIR=""
 
 # ── 7. everything, in order ──────────────────────────────────────────────
 reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"

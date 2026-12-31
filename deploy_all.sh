@@ -24,7 +24,13 @@
 #                     ./ota-deploy.sh <recorder|detector|all> --wait SECS: every camera of that
 #                     type is updated and watched; one that does not come back stops the deploy
 #   5. nodejs/ changed
-#                     npm ci (if the packages changed), then POST /restart, then wait for the relay
+#                     copy nodejs/camera-relay over the installed relay folder
+#                     (config.js, keys and state stay; the folder is detected
+#                     from the camrelay.service unit, CAMRELAY_DIR overrides),
+#                     then npm ci (if the packages changed), then POST /restart,
+#                     then wait for the relay. The copy is the part that puts
+#                     the new code where the restart can run it - DEPLOY.md,
+#                     "Updating the system".
 #
 # "Changed" is compared with the version that was last deployed (the revision in .deployed-rev,
 # written at the end of a good run); the first time, with the version the Pi had before the pull:
@@ -369,14 +375,51 @@ wait_for_relay() {
     return 1
 }
 
+# The folder the relay process runs from. install-relay.sh installs it to
+# /opt/camrelay (the camrelay.service unit runs it with WorkingDirectory there);
+# CAMRELAY_DIR points at a moved install. Restarting the process serves the
+# folder's code, so a release that skips the copy restarts the OLD relay.
+relay_install_dir() {
+    local dir="${CAMRELAY_DIR:-}"
+    if [ -z "$dir" ] && [ -r /etc/systemd/system/camrelay.service ]; then
+        dir="$(sed -n 's/^WorkingDirectory=//p' /etc/systemd/system/camrelay.service | head -n 1)"
+    fi
+    [ -n "$dir" ] || dir="/opt/camrelay"
+    printf '%s' "$dir"
+}
+
+# The copy install-relay.sh does, run as whoever may write the folder: the code
+# and the example config are replaced, everything the relay keeps locally
+# (config.js with the keys, the switch and schedule state, the logs, the model)
+# is not in the repository and is never touched.
+copy_relay_code() {
+    local dest="$1"
+    if [ -w "$dest" ]; then
+        cp -a "$ROOT_DIR"/nodejs/camera-relay/. "$dest/"
+    else
+        sudo cp -a "$ROOT_DIR"/nodejs/camera-relay/. "$dest/"
+    fi
+}
+
 step_relay() {
-    local code
+    local code dest
     [ "$PLAN_RELAY" = 1 ] || return 0
-    heading "Relay (restart to run the new nodejs code)"
+    heading "Relay (copy the new code over the installed relay, then restart it)"
     dry_run_stop && return 0
+    dest="$(relay_install_dir)"
+    if [ -d "$dest" ]; then
+        echo "   copying nodejs/camera-relay over $dest (config.js, keys and state stay)"
+        copy_relay_code "$dest" || { echo "deploy_all: could not copy the relay code to $dest - the relay was not restarted (re-run install-relay.sh if the folder is gone)" >&2; return 1; }
+    else
+        echo "   no installed relay folder at $dest (override with CAMRELAY_DIR) - assuming the relay runs from this repository copy"
+    fi
     if [ "$PLAN_RELAY_DEPS" = 1 ]; then
         echo "   the relay's packages changed: npm ci"
-        (cd "$ROOT_DIR/nodejs/camera-relay" && npm ci) || { echo "deploy_all: npm ci failed - the relay was not restarted" >&2; return 1; }
+        if [ -d "$dest" ] && [ -w "$dest" ]; then
+            (cd "$dest" && npm ci) || { echo "deploy_all: npm ci failed in $dest - the relay was not restarted" >&2; return 1; }
+        else
+            (cd "$ROOT_DIR/nodejs/camera-relay" && npm ci) || { echo "deploy_all: npm ci failed - the relay was not restarted" >&2; return 1; }
+        fi
     fi
     code="$(relay_call POST /restart)"
     [ "$code" = 202 ] || { echo "deploy_all: the relay did not accept the restart (HTTP $code): $(reply_text)" >&2; return 1; }
