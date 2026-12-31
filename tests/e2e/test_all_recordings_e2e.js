@@ -87,8 +87,9 @@ async function main() {
     const dashDir = path.join(tmp, 'dash');
     fs.mkdirSync(dashDir);
     spawnSync('cp', ['-r', DASH_SRC + '/.', dashDir]);
-    fs.writeFileSync(path.join(dashDir, 'config.php'),
-      `<?php return ['auth_user' => 'dash-user', 'auth_pass' => 'dash-pass-0001', 'relay_url' => 'http://127.0.0.1:${RELAY_PORT}', 'relay_control_key' => 'e2e-control-key-0001', 'cameras' => [['id' => 'cam-a', 'name' => 'Front door', 'icon' => '🚪'], ['id' => 'cam-b', 'name' => ${JSON.stringify(EVIL_NAME).replace(/\$/g, '\\$')}, 'icon' => '🌿']]];\n`);
+    const writeConfig = (extra) => fs.writeFileSync(path.join(dashDir, 'config.php'),
+      `<?php return ['auth_user' => 'dash-user', 'auth_pass' => 'dash-pass-0001', 'relay_url' => 'http://127.0.0.1:${RELAY_PORT}', 'relay_control_key' => 'e2e-control-key-0001'${extra || ''}, 'cameras' => [['id' => 'cam-a', 'name' => 'Front door', 'icon' => '🚪'], ['id' => 'cam-b', 'name' => ${JSON.stringify(EVIL_NAME).replace(/\$/g, '\\$')}, 'icon' => '🌿']]];\n`);
+    writeConfig('');
     php = spawn('php', ['-S', `127.0.0.1:${PHP_PORT}`, '-t', dashDir], { stdio: 'ignore' });
     check('the dashboard starts', await waitUp(PHP_PORT));
 
@@ -97,6 +98,7 @@ async function main() {
     const page = await dash('GET', 'all-recordings.php');
     check('the page loads', page.status === 200, String(page.status));
     check('the page carries the footage list script and the file-name rule', page.text.includes('CamRecordingsList') && page.text.includes('CamRecordingsList.SAFE_FILENAME = new RegExp('));
+    check('the page carries the timezone the lists show the names in, unset by default', page.text.includes('CamRecordingsList.TIMEZONE = "";'));
     check('the page has its list panel and the navigation bar with the way back to the dashboard', page.text.includes('id="files-all"') && page.text.includes('href="index.php"'));
     check('both cameras are handed to the page', page.text.includes('"cam-a"') && page.text.includes('"cam-b"') && page.text.includes('Front door'));
     check('a hostile camera name cannot end the script or become markup', !page.text.includes(EVIL_NAME) && !page.text.includes('<img src=x'), 'the raw name is on the page');
@@ -116,6 +118,16 @@ async function main() {
     const la = await dash('GET', 'recordings.php?cam=cam-a');
     const lb = await dash('GET', 'recordings.php?cam=cam-b');
     check('each camera answers its own list', la.status === 200 && lb.status === 200 && la.json[0].filename === A && lb.json[0].filename === B && la.json.length === 1 && lb.json.length === 1, JSON.stringify([la.json, lb.json]));
+
+    // the timezone setting reaches the page (config.php is read per request, so it can just be rewritten):
+    // with it set the list script gets the zone — display only, the list itself still names the files as recorded
+    writeConfig(`, 'timezone' => 'Europe/Budapest'`);
+    const pageTz = await dash('GET', 'all-recordings.php');
+    check('with the timezone set the page hands the list the zone, in the same one script', pageTz.status === 200 && pageTz.text.includes('CamRecordingsList.TIMEZONE = "Europe/Budapest";') && pageTz.text.includes('CamRecordingsList.SAFE_FILENAME = new RegExp('), pageTz.text.slice(-300));
+    check('the dashboard page carries it too', (await dash('GET', 'index.php')).text.includes('CamRecordingsList.TIMEZONE = "Europe/Budapest";'));
+    check('the list itself still answers with the names as recorded', (await dash('GET', 'recordings.php?cam=cam-a')).json[0].filename === A);
+    writeConfig(`, 'timezone' => 'Europe/Nowhere'`);
+    check('a zone name no zone matches is shown unset (a hand-edited config must not break the lists)', (await dash('GET', 'all-recordings.php')).text.includes('CamRecordingsList.TIMEZONE = "";'));
     check('a camera that is not configured is refused', (await dash('GET', 'recordings.php?cam=cam-zzz')).status === 404);
     check('the list needs the login', (await dash('GET', 'recordings.php?cam=cam-a', { auth: false })).status === 401);
 

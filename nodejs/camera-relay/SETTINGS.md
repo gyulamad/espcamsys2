@@ -85,6 +85,7 @@ A **locked** row is shown but cannot be changed through the API: it decides whic
 | `firmwareDir` | expert | string | `firmware` | restart | `FIRMWARE_DIR` | `firmwareDir` |  |
 | `soundsDir` | expert | string | `sounds` | restart | `SOUNDS_DIR` | `soundsDir` |  |
 | `switchFile` | expert | string | `recording-switch.json` | restart | `SWITCH_FILE` | `switchFile` |  |
+| `scheduleFile` | expert | string | `recording-schedule.json` | restart | `SCHEDULE_FILE` | `scheduleFile` |  |
 
 ## Detectors
 

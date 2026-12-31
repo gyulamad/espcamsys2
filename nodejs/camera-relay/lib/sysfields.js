@@ -101,6 +101,8 @@ const FIELDS = [
     label: 'Alarm sounds folder', help: 'Where the alarm sound files are kept. A folder inside the relay\'s own folder; for one elsewhere, set soundsDir in config.js.' },
   { key: 'switchFile', tier: 'expert', type: 'string', path: 'file', ext: '.json', min: 1, max: 300, default: 'recording-switch.json', env: 'SWITCH_FILE', group: 'Folders', restart: true,
     label: 'Recording on/off state file', help: 'Where the recording ON/OFF state is kept so it survives a restart. A .json file inside the relay\'s own folder; for one elsewhere, set switchFile in config.js.' },
+  { key: 'scheduleFile', tier: 'expert', type: 'string', path: 'file', ext: '.json', min: 1, max: 300, default: 'recording-schedule.json', env: 'SCHEDULE_FILE', group: 'Folders', restart: true,
+    label: 'Recording schedule file', help: 'Where the per-camera recording OFF schedule (#218: daily windows, with a hand-ON cancel) is kept so it survives a restart. A .json file inside the relay\'s own folder; for one elsewhere, set scheduleFile in config.js.' },
 
   // ── Moved here from config.js only, or the environment only (F-29 T6a) ──
   // Network

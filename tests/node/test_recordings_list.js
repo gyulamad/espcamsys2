@@ -215,4 +215,61 @@ test('parsePlayRequest ignores everything that is not a known camera and a plain
   }
 });
 
+// ── filenameInZone (what a clip's name shows when a timezone is set) ─────
+
+// The clip the conversion tests read: 2026-10-23T09:35:22.123Z = 11:35 in Budapest (summer, +02:00),
+// 15:05 in Kolkata (+05:30), 05:35 in New York (summer, -04:00), 08:35 in Auckland (+13:00).
+const STAMP_CLIP = clip('cam1', '2026-10-23T09:35:22.123Z');
+
+test('filenameInZone leaves the name exactly as it is when no timezone is set', () => {
+  assertEqual(list.filenameInZone(STAMP_CLIP, ''), STAMP_CLIP);
+  assertEqual(list.filenameInZone(STAMP_CLIP, null), STAMP_CLIP);
+  assertEqual(list.filenameInZone('cam1.mp4', ''), 'cam1.mp4');
+});
+
+test('filenameInZone shows the recording time in the set timezone, with the zone kept in the name', () => {
+  assertEqual(list.filenameInZone(STAMP_CLIP, 'Europe/Budapest'), 'cam1_2026-10-23T11-35-22-123+02-00.mp4');
+  assertEqual(list.filenameInZone(STAMP_CLIP, 'Asia/Kolkata'), 'cam1_2026-10-23T15-05-22-123+05-30.mp4', 'half-hour zone');
+  assertEqual(list.filenameInZone(STAMP_CLIP, 'America/New_York'), 'cam1_2026-10-23T05-35-22-123-04-00.mp4', 'behind UTC');
+  assertEqual(list.filenameInZone(STAMP_CLIP, 'Pacific/Auckland'), 'cam1_2026-10-23T22-35-22-123+13-00.mp4', 'a day ahead is still the same instant');
+});
+
+test('filenameInZone in UTC answers the name the relay wrote', () => {
+  assertEqual(list.filenameInZone(STAMP_CLIP, 'UTC'), STAMP_CLIP);
+});
+
+test('filenameInZone keeps the camera id (with its underscores, dots and dashes) and the milliseconds', () => {
+  const weird = clip('front_door.cam-2', '2026-01-02T03:04:05.006Z');
+  assertEqual(list.filenameInZone(weird, 'Europe/Budapest'), 'front_door.cam-2_2026-01-02T04-04-05-006+01-00.mp4');
+});
+
+test('filenameInZone converts a winter name by the zone\'s winter time', () => {
+  const winter = clip('cam1', '2026-01-02T03:04:05.006Z');   // Budapest is +01:00 in January
+  assertEqual(list.filenameInZone(winter, 'Europe/Budapest'), 'cam1_2026-01-02T04-04-05-006+01-00.mp4');
+});
+
+test('filenameInZone leaves names that carry no time (or an impossible one) alone', () => {
+  for (const n of ['cam1.mp4', 'cam1-20260101-000000.mp4', 'cam1_2026-13-45T25-61-61-999Z.mp4', 'cam1_2026-02-31T00-00-00-000Z.mp4']) {
+    assertEqual(list.filenameInZone(n, 'Europe/Budapest'), n, n);
+  }
+});
+
+test('filenameInZone falls back to the plain name for a zone the browser does not know', () => {
+  assertEqual(list.filenameInZone(STAMP_CLIP, 'Mars/Olympus'), STAMP_CLIP);
+  assertEqual(list.filenameInZone(STAMP_CLIP, 'not a zone'), STAMP_CLIP);
+});
+
+test('displayFilename is filenameInZone with the page\'s TIMEZONE, empty by default', () => {
+  assertEqual(list.TIMEZONE, '');
+  assertEqual(list.displayFilename(STAMP_CLIP), STAMP_CLIP);
+  const saved = list.TIMEZONE;
+  try {
+    list.TIMEZONE = 'Asia/Kolkata';
+    assertEqual(list.displayFilename(STAMP_CLIP), 'cam1_2026-10-23T15-05-22-123+05-30.mp4');
+  } finally {
+    list.TIMEZONE = saved;
+  }
+  assertEqual(list.displayFilename(STAMP_CLIP), STAMP_CLIP, 'restored');
+});
+
 summarize();

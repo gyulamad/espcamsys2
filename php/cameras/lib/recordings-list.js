@@ -25,6 +25,10 @@
   const api = {
     // What a recording's name may look like. Overwritten by the page with CamLogic::SAFE_FILENAME_REGEX.
     SAFE_FILENAME: /^[A-Za-z0-9_.-]+\.mp4$/,
+    // The zone the lists show the recording times in: '' (the default) = the names exactly as the relay
+    // wrote them (UTC). Overwritten by the page with the dashboard's timezone setting
+    // (CamLayout::recordingsListScript). Display only — the files themselves keep their names.
+    TIMEZONE: '',
   };
 
   // ── Pure parts (no page, no network) ─────────────────────────────────────
@@ -55,6 +59,70 @@
       if (a.filename !== b.filename) return a.filename < b.filename ? 1 : -1;
       return 0;
     });
+  }
+
+  // The UTC moment a name carries, as the wall-clock fields of the given IANA zone (and the zone's
+  // offset from UTC in whole minutes, which a display name appends). Null when the zone is unknown
+  // to the browser or the moment cannot be converted — the caller then shows the name as it is.
+  function zoneWallClock(t, timezone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone, hourCycle: 'h23',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+      }).formatToParts(new Date(t));
+      const pick = (type) => (parts.find((p) => p.type === type) || {}).value;
+      const fields = { y: pick('year'), mo: pick('month'), d: pick('day'), h: pick('hour'), mi: pick('minute'), s: pick('second') };
+      for (const v of Object.values(fields)) {
+        if (typeof v !== 'string' || !/^\d+$/.test(v)) return null;
+      }
+      // The wall clock, read back as if it were UTC: the difference to the moment itself is the zone's
+      // offset. Date.UTC rolls nonsense fields over, so a zone that answered with one is not trusted.
+      const wall = Date.UTC(Number(fields.y), Number(fields.mo) - 1, Number(fields.d), Number(fields.h), Number(fields.mi), Number(fields.s));
+      if (!Number.isFinite(wall) || Number(fields.h) > 23) return null;
+      const offsetMin = Math.round((wall - t) / 60000);
+      if (!Number.isFinite(offsetMin) || Math.abs(offsetMin) >= 24 * 60) return null;
+      return { fields, offsetMin };
+    } catch (e) {
+      return null;   // an unknown zone throws: the lists then show the names as they are
+    }
+  }
+
+  // The zone's offset as a name suffix: 'Z' on UTC, else ±HH-MM with the minutes kept (some zones sit
+  // on a half hour) — the same shape the relay stamps into a name, so the row reads like before.
+  function offsetString(offsetMin) {
+    if (offsetMin === 0) return 'Z';
+    const sign = offsetMin > 0 ? '+' : '-';
+    const abs = Math.abs(offsetMin);
+    const pad = (n) => String(n).padStart(2, '0');
+    return sign + pad(Math.floor(abs / 60)) + '-' + pad(abs % 60);
+  }
+
+  // What a clip's name shows on the page: with a timezone set (and a name that carries the relay's UTC
+  // stamp) the time converted into that zone — cam1_2026-10-23T09-35-22-123Z.mp4 recorded at 09:35 UTC
+  // shows as cam1_2026-10-23T11-35-22-123+02-00.mp4 in Europe/Budapest. Without a timezone, for a name
+  // without a stamp, or whenever the zone cannot be used, the name shows exactly as before. DISPLAY
+  // ONLY: everything that acts on a clip (play, download, delete, restore) uses the real file name,
+  // and the files themselves are never renamed.
+  function filenameInZone(filename, timezone) {
+    const name = String(filename);
+    const m = STAMP_PATTERN.exec(name);
+    if (!m || !timezone) return name;
+    const [y, mo, d, h, mi, s, ms] = m.slice(1).map(Number);
+    const t = Date.UTC(y, mo - 1, d, h, mi, s, ms);
+    const back = new Date(t);
+    if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return name;   // not a real moment
+    const converted = zoneWallClock(t, timezone);
+    if (!converted) return name;
+    const f = converted.fields;
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${f.y}-${pad(Number(f.mo))}-${pad(Number(f.d))}T${pad(Number(f.h))}-${pad(Number(f.mi))}-${pad(Number(f.s))}-${String(ms).padStart(3, '0')}`;
+    return name.slice(0, m.index + 1) + stamp + offsetString(converted.offsetMin) + '.mp4';
+  }
+
+  // What this page shows for a clip's name, in the zone the page was given (api.TIMEZONE).
+  function displayFilename(filename) {
+    return filenameInZone(filename, api.TIMEZONE);
   }
 
   // Keeps only what this page may show: an object with a plain recording name. Every entry is tagged
@@ -391,7 +459,7 @@
     // What a row's PLAY does: playing counts as seeing it.
     function playRecording(cam, filename) {
       markSeen(cam, filename);
-      openVideo(`${cam}/${filename}`, playUrl(cam, filename), filename);
+      openVideo(`${cam}/${filename}`, playUrl(cam, filename), displayFilename(filename));
     }
 
     // Plays a clip of the list as if its PLAY button had been pressed, and scrolls its row into view behind the
@@ -416,7 +484,7 @@
     }
 
     async function deleteOne(cam, filename) {
-      if (!hooks.confirm(`Delete ${filename}? This cannot be undone.`)) return;
+      if (!hooks.confirm(`Delete ${displayFilename(filename)}? This cannot be undone.`)) return;
       await runDeletes([post(cam, `delete=${encodeURIComponent(filename)}`, fetchFn)], 'Could not delete recording');
     }
 
@@ -443,7 +511,7 @@
 
     // Gives one archived clip back to the recordings; the relay never overwrites one of the same name.
     async function restoreOne(cam, filename) {
-      if (!hooks.confirm(`Restore ${filename} to the recordings?`)) return;
+      if (!hooks.confirm(`Restore ${displayFilename(filename)} to the recordings?`)) return;
       try {
         await hooks.withPaused(async () => {
           await post(cam, `restore=${encodeURIComponent(filename)}`, fetchFn);
@@ -510,15 +578,16 @@
 
     function row(f, keep) {
       const label = options.camLabel ? options.camLabel(f.cam) : null;
+      const shown = displayFilename(f.filename);   // display only: ids, the value and the URLs keep the real name
       return [
         h('div', { className: 'files-row' + (f.seen ? '' : ' unseen'), id: `row-${f.cam}-${f.filename}` },
           h('input', { type: 'checkbox', className: 'files-select', value: f.filename, checked: keep.has(`${f.cam}/${f.filename}`),
-                       ariaLabel: `Select ${f.filename}`, dataset: { cam: f.cam, seen: f.seen ? '1' : '0' }, onchange: updateSelectionUI }),
+                       ariaLabel: `Select ${shown}`, dataset: { cam: f.cam, seen: f.seen ? '1' : '0' }, onchange: updateSelectionUI }),
           ...(label === null ? [] : [h('span', { className: 'files-cam', title: label, textContent: label })]),
-          ...(f.person ? [h('button', { className: 'files-thumb-btn', type: 'button', title: 'Click to enlarge', ariaLabel: `Enlarge the picture of the person in ${f.filename}`,
-                                       onclick: () => showPicture(thumbUrl(f.cam, f.filename), f.filename) },
-            h('img', { className: 'files-thumb', src: thumbUrl(f.cam, f.filename), alt: `Person in ${f.filename}`, loading: 'lazy', width: 96 }))] : []),
-          h('span', { className: 'files-name', textContent: f.filename }),
+          ...(f.person ? [h('button', { className: 'files-thumb-btn', type: 'button', title: 'Click to enlarge', ariaLabel: `Enlarge the picture of the person in ${shown}`,
+                                       onclick: () => showPicture(thumbUrl(f.cam, f.filename), shown) },
+            h('img', { className: 'files-thumb', src: thumbUrl(f.cam, f.filename), alt: `Person in ${shown}`, loading: 'lazy', width: 96 }))] : []),
+          h('span', { className: 'files-name', textContent: shown }),
           h('span', { className: 'files-size', textContent: formatBytes(f.sizeBytes) }),
           ...(f.scan ? [h('span', { className: 'files-scan' + (f.scan.state === 'error' ? ' error' : ''), textContent: scanLabel(f.scan) })] : []),
           actions(
@@ -540,7 +609,7 @@
       return [
         h('div', { className: 'files-row', id: `${ARCHIVE_ROW_ID}-${f.cam}-${f.filename}` },
           ...(label === null ? [] : [h('span', { className: 'files-cam', textContent: label })]),
-          h('span', { className: 'files-name', textContent: f.filename }),
+          h('span', { className: 'files-name', textContent: displayFilename(f.filename) }),
           h('span', { className: 'files-size', textContent: formatBytes(f.sizeBytes) }),
           actions(
             h('button', { className: 'cam-btn', textContent: '▶ PLAY', onclick: () => openVideo(`${ARCHIVE_ROW_ID}/${f.cam}/${f.filename}`, archivePlayUrl(f.cam, f.filename), f.filename) }),
@@ -598,7 +667,8 @@
     // The list reloads itself while clips are being checked (schedulePoll), and the dashboard's panels reload
     // when a recording ends: a redraw rebuilds EVERY row, and on a phone that moves everything below the panel
     // — so a load whose data is exactly what is already drawn draws nothing (F-35). The data decides: the
-    // files, their seen/scan flags, the archive's state and what could not be loaded.
+    // files, their seen/scan flags, the archive's state and what could not be loaded — and the zone the
+    // names show in: the same data under a changed timezone must redraw (the names move, nothing else does).
     let lastDrawn = null;
     async function refresh() {
       try {
@@ -613,7 +683,7 @@
         hooks.loaded(files, failed);
         schedulePoll(files);
         if (free) freeSpace = free;   // an unanswered ask keeps what the header shows (the last known figure)
-        const signature = JSON.stringify([files, failed, archiveTotal, archiveOpen, archived, freeSpace]);
+        const signature = JSON.stringify([files, failed, archiveTotal, archiveOpen, archived, freeSpace, api.TIMEZONE]);
         if (signature === lastDrawn) return;
         lastDrawn = signature;
         if (cams.length > 0 && failed.length === cams.length) {   // every camera failed (no cameras is just an empty list)
@@ -643,7 +713,7 @@
     create, parsePlayRequest, loadCameras, fetchCameraFiles, post, recordedAtMs, sortNewestFirst, tagFiles, mergeResults,
     fetchArchiveCount, fetchArchiveFiles, loadArchiveTotal, ARCHIVE_HINT, archiveListUrl, archivePlayUrl, archiveDownloadUrl,
     recordingUrl, downloadUrl, playUrl, archiveUrl, thumbUrl, showPicture, scanOf, scanLabel, hasPendingScan, formatBytes, h,
-    formatFreeSpaceMB, fetchFreeSpace,
+    formatFreeSpaceMB, fetchFreeSpace, filenameInZone, displayFilename, zoneWallClock, offsetString,
   });
 
   root.CamRecordingsList = api;

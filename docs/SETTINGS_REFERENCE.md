@@ -216,7 +216,7 @@ Source: `Arduino/ESP32_CAM_TFLite_Person/settings_schema.h`. 98 settings: 89 wit
 
 ## Relay (nodejs/camera-relay)
 
-Source: `nodejs/camera-relay/lib/sysconfig.js` (see `tools/dump_relay_schema.js`). 56 settings: 53 with a default, 3 without.
+Source: `nodejs/camera-relay/lib/sysconfig.js` (see `tools/dump_relay_schema.js`). 57 settings: 54 with a default, 3 without.
 
 | Key | Label | Default | Tier | Apply | Category |
 | --- | --- | --- | --- | --- | --- |
@@ -245,6 +245,7 @@ Source: `nodejs/camera-relay/lib/sysconfig.js` (see `tools/dump_relay_schema.js`
 | `firmwareDir` | Firmware folder | `firmware` | — | reboot | Folders |
 | `soundsDir` | Alarm sounds folder | `sounds` | — | reboot | Folders |
 | `switchFile` | Recording on/off state file | `recording-switch.json` | — | reboot | Folders |
+| `scheduleFile` | Recording schedule file | `recording-schedule.json` | — | reboot | Folders |
 | `discoveryPort` | Camera discovery port (UDP, 0 = off) | `8082` | — | reboot | Network |
 | `relayBind` | HTTP bind address | `0.0.0.0` | — | reboot | Network |
 | `pushAuthTimeoutMs` | Push connection: time to say who it is (ms) | `10000` | — | reboot | Network |

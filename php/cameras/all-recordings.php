@@ -80,8 +80,7 @@ $cameraLabelsJson = json_encode(
 
 <script src="js/busy.js"></script>
 <script src="js/stable-text.js"></script>
-<?= CamLayout::recordingsListScript() ?>
-<script>
+<?= CamLayout::recordingsListScript(CamLogic::timezoneSetting($config)) ?><script>
   const CAMERA_LABELS = <?= $cameraLabelsJson ?>;
   const list = CamRecordingsList.create({
     panel: document.getElementById('files-all'),

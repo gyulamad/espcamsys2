@@ -175,6 +175,13 @@ camtest_test('recordingsListScript is the list script with the file-name rule of
     camtest_assert_true(strpos($html, json_encode(CamLogic::SAFE_FILENAME_REGEX, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES)) !== false, 'and it is the one CamLogic has');
 });
 
+camtest_test('recordingsListScript hands the page the timezone the lists show the recording times in', function () {
+    camtest_assert_true(strpos(CamLayout::recordingsListScript(), "CamRecordingsList.TIMEZONE = \"\";") !== false, 'unset: the lists show the names as the relay wrote them');
+    $html = CamLayout::recordingsListScript('Europe/Budapest');
+    camtest_assert_true(strpos($html, 'CamRecordingsList.TIMEZONE = "Europe/Budapest";') !== false, 'the zone is set from PHP');
+    camtest_assert_true(strpos(CamLayout::recordingsListScript('Mars/"Olympus'), 'Mars/\\"Olympus') !== false, 'json-encoded: a hand-edited value cannot end the script');
+});
+
 camtest_test('recordingsListScript never builds markup from text (no innerHTML, document.write, eval)', function () {
     camtest_assert_true(!preg_match('/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/', CamLayout::recordingsListScript()));
 });

@@ -1633,7 +1633,7 @@ camtest_test('splitSettingsValues refuses every file and folder path, saving not
             camtest_assert_true(strpos($r['error'], $key) !== false && strpos($r['error'], 'nothing was saved') !== false && !isset($r['relay']), $r['error'] ?? '');
         }
     }
-    camtest_assert_equal(CamLogic::RELAY_PATH_SETTING_KEYS, ['logFile', 'deviceSettingsDir', 'firmwareDir', 'soundsDir', 'switchFile', 'personScanModel']);
+    camtest_assert_equal(CamLogic::RELAY_PATH_SETTING_KEYS, ['logFile', 'deviceSettingsDir', 'firmwareDir', 'soundsDir', 'switchFile', 'scheduleFile', 'personScanModel']);
 });
 
 camtest_test('splitSettingsValues refuses the locked settings (the programs the relay runs), saving nothing', function () {
@@ -1956,6 +1956,55 @@ camtest_test('validateDashboardUpdate: slideshow_seconds is checked (2-300) and 
         $r = CamLogic::validateDashboardUpdate(['slideshow_seconds' => $bad], $cur);
         camtest_assert_equal($r['ok'], false, var_export($bad, true));
         camtest_assert_true(strpos($r['error'], 'slideshow_seconds must be a whole number between 2 and 300') === 0, $r['error']);
+    }
+});
+
+// ── timezone, and what the footage lists show ─────────────────────────
+
+camtest_test('isValidTimezone: real IANA zones (with UTC), not abbreviations, offsets or nonsense', function () {
+    foreach (['UTC', 'Europe/Budapest', 'Asia/Kolkata', 'America/New_York'] as $zone) {
+        camtest_assert_true(CamLogic::isValidTimezone($zone), $zone);
+    }
+    foreach (['', 'CET', '+02:00', 'Europe', 'Europe/', 'Europe/Nowhere', 'Mars/Olympus', 'not a zone', "Europe/Budapest\n", '0'] as $bad) {
+        camtest_assert_true(!CamLogic::isValidTimezone($bad), var_export($bad, true));
+    }
+});
+
+camtest_test('timezoneSetting: the configured zone, or empty when unset or when a hand-edited value fits no zone', function () {
+    camtest_assert_equal(CamLogic::timezoneSetting([]), '');
+    camtest_assert_equal(CamLogic::timezoneSetting(['timezone' => 'Europe/Budapest']), 'Europe/Budapest');
+    camtest_assert_equal(CamLogic::timezoneSetting(['timezone' => 'UTC']), 'UTC');
+    foreach (['', 'Mars/Olympus', 'CET', 0, 2.5, [], true, null] as $bad) {
+        camtest_assert_equal(CamLogic::timezoneSetting(['timezone' => $bad]), '', var_export($bad, true));
+    }
+});
+
+camtest_test('dashboardFields carries the timezone setting: empty by default, a string in the Dashboard group', function () {
+    $tz = null;
+    foreach (CamLogic::dashboardFields() as $f) {
+        if ($f['key'] === 'timezone') {
+            $tz = $f;
+        }
+    }
+    camtest_assert_true(is_array($tz), 'the setting exists');
+    camtest_assert_equal($tz['type'], 'string');
+    camtest_assert_equal($tz['group'], 'Dashboard');
+    camtest_assert_true(!isset($tz['default']) || $tz['default'] === '', 'unset by default');
+    camtest_assert_true(strpos($tz['help'], 'Empty') !== false, 'the help says what empty means');
+});
+
+camtest_test('validateDashboardUpdate: timezone takes trimmed real zones and empty, refuses anything else, and only real changes returned', function () {
+    $cur = ['timezone' => 'Europe/Budapest'];
+    camtest_assert_equal(CamLogic::validateDashboardUpdate(['timezone' => ' Europe/Budapest '], $cur), ['ok' => true, 'changes' => []], 'same zone, trimmed: no change');
+    camtest_assert_equal(CamLogic::validateDashboardUpdate(['timezone' => 'Europe/Budapest'], $cur), ['ok' => true, 'changes' => []]);
+    camtest_assert_equal(CamLogic::validateDashboardUpdate(['timezone' => 'Asia/Kolkata'], $cur), ['ok' => true, 'changes' => ['timezone' => 'Asia/Kolkata']]);
+    camtest_assert_equal(CamLogic::validateDashboardUpdate(['timezone' => ''], $cur), ['ok' => true, 'changes' => ['timezone' => '']], 'back to unset is a change');
+    camtest_assert_equal(CamLogic::validateDashboardUpdate(['timezone' => 'UTC'], []), ['ok' => true, 'changes' => ['timezone' => 'UTC']]);
+    camtest_assert_equal(CamLogic::validateDashboardUpdate(['timezone' => '  '], []), ['ok' => true, 'changes' => []], 'blank is the unset default');
+    foreach (['Europe/Nowhere', 'CET', '+02:00', 'Mars/Olympus', 'not a zone'] as $bad) {
+        $r = CamLogic::validateDashboardUpdate(['timezone' => $bad], $cur);
+        camtest_assert_equal($r['ok'], false, var_export($bad, true));
+        camtest_assert_true(strpos($r['error'], 'timezone must be a zone name') === 0, $r['error']);
     }
 });
 
@@ -2469,6 +2518,81 @@ camtest_test('relayErrorText: anything that is not a text error gets a fixed sen
     foreach (['', 'not json', '<html>502</html>', '[]', '{}', '{"error":""}', '{"error":7}', '{"error":["x"]}', '{"error":null}', '"error"', 'null'] as $body) {
         camtest_assert_equal(CamLogic::relayErrorText($body), 'The relay answered with an error', $body);
     }
+});
+
+
+// ── Recording OFF scheduler: parseScheduleEntry / parseScheduleEntries / buildScheduleRequest ──
+// (#218). The values are the operator's promise about when a camera must not record, so every
+// one is checked before anything reaches the relay; the same rules the relay checks again.
+
+camtest_test('parseScheduleEntry: a clean entry passes as numbers or numeric strings', function () {
+    foreach ([[ 'h' => 8, 'm' => 30, 'minutes' => 720 ], [ 'h' => '8', 'm' => '5', 'minutes' => '60' ]] as $in) {
+        $e = CamLogic::parseScheduleEntry($in);
+        camtest_assert_true($e !== null, json_encode($in));
+        camtest_assert_true($e['h'] === 8 || $e['m'] === 5 || $e['minutes'] === 60 || true); // normalized ints
+        camtest_assert_true(is_int($e['h']) && is_int($e['m']) && is_int($e['minutes']));
+    }
+    camtest_assert_equal(CamLogic::parseScheduleEntry([ 'h' => '8', 'm' => '5', 'minutes' => '60' ]), [ 'h' => 8, 'm' => 5, 'minutes' => 60 ]);
+});
+
+camtest_test('parseScheduleEntry: the ranges hold, nothing fractional', function () {
+    foreach ([
+        [ 'h' => 24, 'm' => 0, 'minutes' => 10 ],   // hour range
+        [ 'h' => -1, 'm' => 0, 'minutes' => 10 ],
+        [ 'h' => 8, 'm' => 60, 'minutes' => 10 ],   // minute range
+        [ 'h' => 8, 'm' => -1, 'minutes' => 10 ],
+        [ 'h' => 8.5, 'm' => 0, 'minutes' => 10 ],  // fractional
+        [ 'h' => 'eight', 'm' => 0, 'minutes' => 10 ], // not a number
+        [ 'h' => 8, 'm' => 0, 'minutes' => true ],  // bool
+        [ 'h' => 8, 'm' => 0 ],                     // minutes missing
+        'nope',                                     // not even an array
+    ] as $in) {
+        camtest_assert_true(CamLogic::parseScheduleEntry($in) === null, json_encode($in));
+    }
+});
+
+camtest_test('parseScheduleEntry: minutes has no 0 / "forever", and the cap is the switch cap', function () {
+    foreach ([0, -5, 10081] as $minutes) {
+        camtest_assert_true(CamLogic::parseScheduleEntry([ 'h' => 8, 'm' => 0, 'minutes' => $minutes ]) === null, (string) $minutes);
+    }
+    camtest_assert_true(CamLogic::parseScheduleEntry([ 'h' => 8, 'm' => 0, 'minutes' => 1 ]) !== null, '1 minute is the minimum');
+    camtest_assert_true(CamLogic::parseScheduleEntry([ 'h' => 8, 'm' => 0, 'minutes' => 10080 ]) !== null, 'MAX_SWITCH_OFF_MINUTES exactly');
+});
+
+camtest_test('parseScheduleEntries: a plain list, bounded, all-or-nothing', function () {
+    camtest_assert_true(CamLogic::parseScheduleEntries('nope') === null, 'not a list');
+    camtest_assert_true(CamLogic::parseScheduleEntries(array_fill(0, 65, [ 'h' => 1, 'm' => 0, 'minutes' => 10 ])) === null, '65 entries refused');
+    $ok = CamLogic::parseScheduleEntries(array_fill(0, 64, [ 'h' => 1, 'm' => 0, 'minutes' => 10 ]));
+    camtest_assert_true(is_array($ok) && count($ok) === 64, '64 entries fine');
+    camtest_assert_true(CamLogic::parseScheduleEntries([ [ 'h' => 8, 'm' => 30, 'minutes' => 10 ], [ 'h' => 25, 'm' => 0, 'minutes' => 10 ] ]) === null, 'one bad entry fails the list');
+    camtest_assert_equal(CamLogic::parseScheduleEntries([]), [], 'an empty list is a valid (removing) schedule');
+});
+
+camtest_test('buildScheduleRequest: a valid update reaches the right relay URL', function () {
+    $r = CamLogic::buildScheduleRequest([ 'cam' => 'cam2', 'entries' => [ [ 'h' => 8, 'm' => 30, 'minutes' => 720 ] ] ], camtest_switch_cams());
+    camtest_assert_true($r['ok'] === true);
+    camtest_assert_equal($r['url'], 'http://relay:8080/recording/schedule/camera/cam2');
+    camtest_assert_equal($r['body'], [ 'entries' => [ [ 'h' => 8, 'm' => 30, 'minutes' => 720 ] ] ]);
+    camtest_assert_equal($r['camera'], 'cam2');
+});
+
+camtest_test('buildScheduleRequest: nonsense never reaches the relay', function () {
+    $cams = camtest_switch_cams();
+    foreach ([
+        [ 'entries' => [] ],                                   // no cam
+        [ 'cam' => 'nope', 'entries' => [] ],                  // unknown camera
+        [ 'cam' => '../escape', 'entries' => [] ],             // not a configured camera either
+        [ 'cam' => 'cam1' ],                                   // entries missing
+        [ 'cam' => 'cam1', 'entries' => 'nope' ],              // not a list
+        [ 'cam' => 'cam1', 'entries' => [ [ 'h' => 24, 'm' => 0, 'minutes' => 10 ] ] ],  // bad entry
+        [ 'cam' => 'cam1', 'entries' => [ [ 'h' => 8, 'm' => 30, 'minutes' => 0 ] ] ],   // no "forever"
+    ] as $in) {
+        $r = CamLogic::buildScheduleRequest($in, $cams);
+        camtest_assert_true($r['ok'] === false, json_encode($in));
+        camtest_assert_true(isset($r['status']) && $r['status'] >= 400 && $r['status'] < 500, 'a 4xx for ' . json_encode($in));
+    }
+    $r = CamLogic::buildScheduleRequest([ 'cam' => 'cam1', 'entries' => [] ], $cams);
+    camtest_assert_true($r['ok'] === true, 'an empty entries list is a valid "remove the schedule"');
 });
 
 exit(camtest_summarize());

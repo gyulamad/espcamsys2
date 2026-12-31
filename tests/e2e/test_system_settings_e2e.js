@@ -353,6 +353,22 @@ async function main() {
     check('the same value again is "nothing changed"', (await dash('POST', 'system-settings.php', { body: { values: { personScanConfidence: '0.65' } } })).json.message === 'Nothing changed.');
     check('without the control key the relay refuses a sensitivity', (await relayReq(RELAY_PORT, 'POST', '/system-settings', null, { personScanConfidence: 0.9 })).status === 401 && (await confView()).value === 0.65);
 
+    // the timezone: the zone the footage lists show the recording times in — a real zone name or empty
+    const tzView = async () => field((await dash('GET', 'system-settings.php')).json, 'timezone');
+    check('the timezone is on the settings page: a string in the Dashboard group, unset by default', await (async () => {
+      const f = await tzView(); return !!f && f.type === 'string' && f.value === '' && f.group === 'Dashboard' && f.restart === false;
+    })(), JSON.stringify(await tzView()));
+    const tz1 = await dash('POST', 'system-settings.php', { body: { values: { timezone: 'Europe/Budapest' } } });
+    check('a real zone saves with no restart and lands in config.php', tz1.status === 200 && tz1.json.ok === true && tz1.json.restart === 'not-needed' && relay.restarts === before && (await tzView()).value === 'Europe/Budapest' && /'timezone' => 'Europe\/Budapest'/.test(cfg()), tz1.text);
+    check('the same zone again is "nothing changed"', (await dash('POST', 'system-settings.php', { body: { values: { timezone: 'Europe/Budapest' } } })).json.message === 'Nothing changed.');
+    check('the zone is saved trimmed (like the login: a pasted value is cleaned, not kept raw)', (await dash('POST', 'system-settings.php', { body: { values: { timezone: '  Asia/Kolkata ' } } })).status === 200 && (await tzView()).value === 'Asia/Kolkata');
+    for (const bad of ['Mars/Olympus', 'CET', '+02:00', 'not a zone']) {
+      const r = await dash('POST', 'system-settings.php', { body: { values: { timezone: bad } } });
+      check(`a timezone of ${JSON.stringify(bad)} is refused and nothing is saved`, r.status === 400 && /timezone must be a zone name/.test(r.json.error) && (await tzView()).value === 'Asia/Kolkata', r.text);
+    }
+    check('a pasted zone with surrounding whitespace saves as the clean zone name', (await dash('POST', 'system-settings.php', { body: { values: { timezone: "Europe/Budapest\n" } } })).status === 200 && (await tzView()).value === 'Europe/Budapest');
+    check('empty saves back to unset', (await dash('POST', 'system-settings.php', { body: { values: { timezone: '' } } })).status === 200 && (await tzView()).value === '' && /'timezone' => ''/.test(cfg()));
+
     // relay + dashboard in one save, with a restart
     const one = await dash('POST', 'system-settings.php', { body: { values: { preRollSeconds: 7, logKeepFiles: 3, auth_user: 'new-user', auth_pass: 'new-pass-0002' } } });
     check('one save can change relay AND dashboard settings', one.status === 200 && one.json.ok === true, one.text);

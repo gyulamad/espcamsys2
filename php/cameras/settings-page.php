@@ -141,6 +141,13 @@ require_once __DIR__ . '/lib/Layout.php';
   /* ── the alarm sound library: acts at once, so it sits apart from the rows it feeds ── */
   .sound-slot { border: 1px dashed var(--border-light); border-radius: var(--radius); padding: 4px 14px 8px; margin-bottom: 14px; }
   .sound-slot .slot-help { font-size: .72rem; color: var(--muted); line-height: 1.4; padding: 8px 0 2px; }
+  /* the recording OFF scheduler (one block per camera inside the sound-slot-styled slot) */
+  .sched-cam { border-top: 1px solid var(--border); }
+  .sched-cam:first-of-type { border-top: 0; }
+  .sched-rows .sched-row .nm { font-family: var(--mono); font-size: .85rem; }
+  .sched-cam .add .help { margin: 0; align-self: center; }
+  .sched-cam .sched-num { flex: 0 0 90px; min-width: 70px; font-family: var(--mono); font-size: .85rem; padding: 7px 9px; border-radius: var(--radius); border: 1px solid var(--border-light); background: var(--bg); color: var(--text); }
+  .sched-cam .sched-num:focus { outline: none; border-color: var(--accent); }
   /* ── the cameras list (the old hub's fieldset, one category of the rail now) ── */
   fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 18px 6px; margin-bottom: 20px; background: var(--surface); }
   fieldset legend { font-family: var(--mono); font-size: .8rem; letter-spacing: .1em; color: var(--accent); padding: 0 8px; text-transform: uppercase; }
@@ -232,6 +239,8 @@ require_once __DIR__ . '/lib/Layout.php';
           <button class="btn" id="c-add">+ ADD CAMERA</button>
         </div>
         <div class="help" style="padding-bottom:8px">Adding or removing only changes what this dashboard shows — no board is touched and no recording is deleted. A new camera's board must have the same value as its CAMERA_ID setting.</div>
+        <div class="slot-help" style="padding-top:4px"><b>RECORDING SCHEDULE</b></div>
+        <div id="sched-slot" class="sound-slot" aria-label="Recording OFF scheduler"></div>
       </fieldset>
       <form id="form" onsubmit="return false;"></form>
     </div>
@@ -254,6 +263,7 @@ require_once __DIR__ . '/lib/Layout.php';
 <script src="js/icon-catalog.js"></script>
 <script src="js/icon-picker.js"></script>
 <script src="js/sound-library.js"></script>
+<script src="js/recording-scheduler.js"></script>
 <script>
   const AJAX = { 'X-Requested-With': 'camdash' };
   const GROUP_ORDER = ['Recording', 'Person check', 'Alarm sounds', 'Network', 'Keys', 'Log', 'Folders', 'Detectors', 'Notifications', 'Security', 'Diagnostics', 'Dashboard'];
@@ -410,6 +420,17 @@ require_once __DIR__ . '/lib/Layout.php';
         el('div', { className: 'nm' }, c.icon + ' ' + c.name, el('small', { textContent: c.id })),
         settings, rm));
     }
+    mountScheduler();   // the camera list is the scheduler's input: show the new list's schedules
+  }
+
+  // The recording OFF scheduler (js/recording-scheduler.js): per camera, the daily windows when its
+  // recording is switched OFF. It acts at once, like the camera list — it is not part of APPLY — and
+  // the camera list is its input, so it is mounted again whenever the list changed.
+  function mountScheduler() {
+    const slot = $('sched-slot');
+    if (!slot || !window.CamRecordingScheduler) return;
+    slot.textContent = '';
+    window.CamRecordingScheduler.mount(slot, { fetch: window.fetch.bind(window), notify, run: CamBusy.run, cameras: cams }).refresh();
   }
   async function cameraAction(body) {
     const res = await fetch('camera-admin.php', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, AJAX), body: JSON.stringify(body) });

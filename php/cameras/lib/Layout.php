@@ -247,15 +247,17 @@ CSS . "\n";
     }
 
     // The footage list's script (lib/recordings-list.js) as one <script>, with the file-name rule of
-    // CamLogic. Put it before the page's own script, which calls CamRecordingsList.create(...).
-    public static function recordingsListScript(): string
+    // CamLogic and the zone the lists show the recording times in ($timezone, '' = the names as the
+    // relay wrote them). Put it before the page's own script, which calls CamRecordingsList.create(...).
+    public static function recordingsListScript(string $timezone = ''): string
     {
         $js = file_get_contents(__DIR__ . '/recordings-list.js');
         if ($js === false || $js === '') {
             throw new RuntimeException('lib/recordings-list.js is missing: the footage list cannot be drawn');
         }
         $rule = json_encode(CamLogic::SAFE_FILENAME_REGEX, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES);
-        return "<script>\n" . $js . "\nCamRecordingsList.SAFE_FILENAME = new RegExp(" . $rule . ");\n</script>";
+        $zone = json_encode($timezone, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES);
+        return "<script>\n" . $js . "\nCamRecordingsList.SAFE_FILENAME = new RegExp(" . $rule . ");\nCamRecordingsList.TIMEZONE = " . $zone . ";\n</script>";
     }
 
     // The LOG OUT button. A real <form> POST to logout.php — not a link (a link can be triggered by

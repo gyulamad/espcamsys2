@@ -47,6 +47,7 @@ const { Lockout } = require('./lib/lockout');
 const connection = require('./lib/connection');
 const { envOr, errorMessage, errorTrace, consoleMethodFor, writeFileAtomic, isJpeg, jpegDimensions } = require('./lib/util');
 const { RecordingSwitch, describeOff, parseMinutes, DEFAULT_OFF_MINUTES } = require('./lib/recswitch');
+const { RecordingSchedule, parseScheduleEntries, serializeSchedule } = require('./lib/recschedule');
 const sysconfig = require('./lib/sysconfig');
 const diskspace = require('./lib/diskspace');
 const keypolicy = require('./lib/keypolicy');
@@ -605,6 +606,70 @@ function saveSwitch() {
   }
 }
 
+// ── Recording OFF scheduler ──
+// Per camera, the operator can schedule the recording OFF for a stretch of
+// every day (entries of { h, m, minutes } — at h:m OFF, back ON when the
+// window is over, exactly like a timed OFF). The schedule itself lives here,
+// on the relay — the same place the switch state lives — so it keeps working
+// with no dashboard open and survives a restart (it is saved to a small file
+// next to the switch's). A hand ON during a running window CANCELS that
+// window for today: the operator wanted the camera to record, and the
+// scheduler must not switch it OFF again behind their back before the window
+// was due to end. The next day's window applies as usual. The entries are
+// read in the relay's local time (the operator's wall clock). See
+// lib/recschedule.js for the rules; a damaged file schedules nothing.
+const SCHEDULE_FILE = process.env.SCHEDULE_FILE || path.resolve(__dirname, config.scheduleFile || 'recording-schedule.json');
+
+function loadSchedule() {
+  let text;
+  try {
+    text = fs.readFileSync(SCHEDULE_FILE, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') relayLog('WARN', `could not read the recording-schedule file ${SCHEDULE_FILE}: ${err.message} — nothing is scheduled`);
+    return new RecordingSchedule();
+  }
+  const r = RecordingSchedule.parse(text, Date.now());
+  for (const w of r.warnings) relayLog('WARN', w);
+  const ids = r.schedule.ids();
+  if (ids.length) {
+    relayLog('INFO', `recording schedule restored from ${SCHEDULE_FILE} for: ${ids.map((id) => `${id} (${r.schedule.entries(id).length} window${r.schedule.entries(id).length === 1 ? '' : 's'})`).join(', ')}`);
+  }
+  return r.schedule;
+}
+const recSchedule = loadSchedule();
+
+function saveSchedule() {
+  try {
+    writeFileAtomic(SCHEDULE_FILE, serializeSchedule(recSchedule, Date.now()));
+    return true;
+  } catch (err) {
+    relayLog('ERROR', `could not save the recording schedule to ${SCHEDULE_FILE}: ${err.message} — the change applies now but will be forgotten if the relay restarts`);
+    return false;
+  }
+}
+
+// Switches OFF every camera whose schedule window is running right now and
+// was not cancelled by a hand ON. A camera that is already OFF (by hand, or by
+// an earlier tick of the same window — the OFF outlives the window) is left
+// alone; if the hand OFF ends while the window is still running, the
+// remainder of the window applies. Runs on the switch timer and before every
+// decision that depends on the switch, like the expire step does.
+function applySchedule(now = Date.now()) {
+  const due = recSchedule.dueWindows(now);
+  let applied = 0;
+  for (const w of due) {
+    if (recSwitch.offState(w.id, now)) continue;
+    const remaining = Math.max(1, Math.ceil((w.end - now) / 60000));
+    const entry = recSwitch.turnOff(w.id, remaining, now);
+    applied += 1;
+    camLog('INFO', w.id, `scheduled recording OFF applied (daily ${String(w.h).padStart(2, '0')}:${String(w.m).padStart(2, '0')}, ${w.minutes} min window${remaining < w.minutes ? `, ${remaining} min were left` : ''}) — recording back ON at ${offText(entry)}`);
+    const cam = cameras[w.id];
+    if (cam && cam.recording) stopRecording(cam); // what it captured so far is saved; stopRecording logs it
+  }
+  if (applied > 0) saveSwitch();
+  return applied;
+}
+
 // The camera may record again from `atMs`. Everything it streamed before that
 // is marked as "already dealt with", so the pre-roll of the next recording can
 // only contain footage from after recording was allowed again — nothing from
@@ -614,17 +679,20 @@ function resumeCamera(id, atMs) {
   if (cam) cam.lastRecordedUntil = Math.max(cam.lastRecordedUntil || 0, atMs);
 }
 
-// Ends timed OFFs whose time is up. Run on a timer AND at the start of every
-// decision that depends on it (so the answer is exact, not up to a few
-// seconds late), it is cheap and does nothing when nothing expired.
+// Ends timed OFFs whose time is up, and applies what the schedule asks for.
+// Run on a timer AND at the start of every decision that depends on them (so
+// the answer is exact, not up to a few seconds late), both are cheap and do
+// nothing when there is nothing to do.
 function refreshSwitch(now = Date.now()) {
   const ended = recSwitch.expire(now);
-  if (ended.length === 0) return;
-  for (const e of ended) {
-    resumeCamera(e.id, e.until);
-    camLog('INFO', e.id, 'recording switched back ON automatically (the OFF timer ran out)');
+  if (ended.length > 0) {
+    for (const e of ended) {
+      resumeCamera(e.id, e.until);
+      camLog('INFO', e.id, 'recording switched back ON automatically (the OFF timer ran out)');
+    }
+    saveSwitch();
   }
-  saveSwitch();
+  applySchedule(now);
 }
 setInterval(refreshSwitch, 5000).unref();
 
@@ -1543,14 +1611,27 @@ function switchOffCameras(ids, minutes, actor) {
   saveSwitch();
 }
 
+// Switches the cameras ON by hand. A hand ON is also the operator's override
+// of the scheduler: a schedule window that is running right now is cancelled
+// for today (it would otherwise switch the camera OFF again within seconds),
+// and the caller can tell the dashboard which windows were cancelled so it
+// can say so. Returns the ids whose scheduled window was cancelled.
 function switchOnCameras(ids, actor) {
   const now = Date.now();
+  const cancelledWindows = [];
   for (const id of ids) {
     if (!recSwitch.turnOn(id)) continue; // it was not OFF: nothing to do
     resumeCamera(id, now);
     camLog('INFO', id, `recording switched ON by ${actor}`);
+    const win = recSchedule.noteManualOn(id, now);
+    if (win) {
+      cancelledWindows.push(id);
+      camLog('INFO', id, `the hand ON cancelled today's scheduled OFF window (daily ${String(win.h).padStart(2, '0')}:${String(win.m).padStart(2, '0')}, ${win.minutes} min) — the scheduler leaves the camera ON until the window was due to end`);
+    }
   }
   saveSwitch();
+  if (cancelledWindows.length) saveSchedule();
+  return cancelledWindows;
 }
 
 // Builds the handler for the four POST routes. `target` returns the camera
@@ -1561,15 +1642,16 @@ function switchHandler(action, target) {
     const ids = target(req, res);
     if (ids === null) return undefined;
     let minutes = null;
+    let cancelledWindows = [];
     if (action === 'off') {
       const m = parseMinutes(req.query.minutes);
       if (!m.ok) return res.status(400).json({ error: m.error });
       minutes = m.minutes;
       switchOffCameras(ids, minutes, actorOf(req));
     } else {
-      switchOnCameras(ids, actorOf(req));
+      cancelledWindows = switchOnCameras(ids, actorOf(req));
     }
-    return res.json({ ok: true, action, minutes, forever: action === 'off' ? minutes === 0 : null, affected: ids, off: describeOffStates(ids) });
+    return res.json({ ok: true, action, minutes, forever: action === 'off' ? minutes === 0 : null, affected: ids, off: describeOffStates(ids), cancelledWindows });
   };
 }
 const oneCamera = (req, res) => {
@@ -1586,6 +1668,38 @@ app.post('/recording/all/on', requireControlKey, switchHandler('on', everyKnownC
 app.get('/recording/state', requireReadKey, (req, res) => {
   refreshSwitch();
   res.json({ off: describeOffStates(recSwitch.offIds(Date.now())), controlEnabled: CONTROL_KEY !== '', defaultMinutes: DEFAULT_OFF_MINUTES });
+});
+
+// ── Recording OFF scheduler: reading it and changing it ──
+//   GET  /recording/schedule                  the schedule of every camera that has one
+//   POST /recording/schedule/camera/:id       replace ONE camera's schedule (body: { entries: [ { h, m, minutes } ] })
+// The GET needs the read key (the same as /recording/state); the POST needs the
+// control key, like the switch does — the dashboard's PHP adds it, the browser
+// never sees it. An empty entries list removes the camera's schedule. The id
+// must name a known camera (the schedule of a camera the relay doesn't know
+// could never be applied); a camera that is added later needs its schedule
+// set again — the dashboard's settings page does that when the relay answers.
+// Whatever the POST stores is what the tick applies: entries are validated
+// here (parseScheduleEntries) and answered back as stored, so the dashboard
+// can show exactly what will happen.
+app.get('/recording/schedule', requireReadKey, (req, res) => {
+  refreshSwitch();
+  const schedules = {};
+  for (const id of recSchedule.ids()) schedules[id] = recSchedule.entries(id);
+  res.json({ ok: true, cameras: schedules, controlEnabled: CONTROL_KEY !== '' });
+});
+
+app.post('/recording/schedule/camera/:id', requireDashboardKey, express.json({ limit: '16kb' }), (req, res) => {
+  const id = req.params.id;
+  if (!logentry.CAMERA_ID_RE.test(id)) return res.status(400).json({ error: 'invalid camera id' });
+  if (!cameras[id]) return res.status(404).json({ error: `no such camera on the relay: ${id}` });
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  const r = parseScheduleEntries(body.entries);
+  if (!r.ok) return res.status(400).json({ error: r.error });
+  recSchedule.set(id, r.entries);
+  saveSchedule();
+  relayLog('INFO', `recording schedule for ${id} set to ${r.entries.length} window${r.entries.length === 1 ? '' : 's'} by ${actorOf(req)}${r.entries.length ? ' — ' + r.entries.map((e) => `${String(e.h).padStart(2, '0')}:${String(e.m).padStart(2, '0')} for ${e.minutes} min`).join(', ') : ''}`);
+  return res.json({ ok: true, camera: id, entries: recSchedule.entries(id) });
 });
 
 // ── Camera logs ──

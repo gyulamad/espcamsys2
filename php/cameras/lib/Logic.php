@@ -876,6 +876,101 @@ class CamLogic
         return ['ok' => true, 'url' => $url . $suffix];
     }
 
+    // ── Recording OFF scheduler (recording-schedule.php) ─────────────────────
+    //
+    // A schedule entry is the operator's promise about when a camera must not
+    // record; a bad entry would do the opposite of what was asked, so every
+    // value is checked here (unit tested in tests/php/test_logic.php) before
+    // anything reaches the relay. One entry is { h, m, minutes }: the hour and
+    // minute of the day (relay's local clock) the window starts and how long
+    // it lasts, in minutes. There is deliberately no 0 / "forever": a window
+    // without an end is exactly what the scheduler exists to prevent. The cap
+    // is the same as the manual switch's (MAX_SWITCH_OFF_MINUTES, a week).
+
+    // One entry, from JSON as the dashboard's script sends it (real numbers) or
+    // a hand-written file/string (numeric strings): the clean entry or null.
+    public static function parseScheduleEntry($raw): ?array
+    {
+        if (!is_array($raw)) {
+            return null;
+        }
+        $out = [];
+        foreach (['h' => 23, 'm' => 59] as $key => $max) {
+            $v = $raw[$key] ?? null;
+            if (is_int($v)) {
+                $n = $v;
+            } elseif (is_string($v) && preg_match('/^\s*\d{1,2}\s*$/D', $v)) {
+                $n = (int) trim($v);
+            } else {
+                return null;
+            }
+            if ($n < 0 || $n > $max) {
+                return null;
+            }
+            $out[$key] = $n;
+        }
+        $v = $raw['minutes'] ?? null;
+        if (is_int($v)) {
+            $n = $v;
+        } elseif (is_string($v) && preg_match('/^\s*\d{1,9}\s*$/D', $v)) {
+            $n = (int) trim($v);
+        } else {
+            return null;
+        }
+        if ($n < 1 || $n > self::MAX_SWITCH_OFF_MINUTES) {
+            return null;
+        }
+        $out['minutes'] = $n;
+        return $out;
+    }
+
+    // One camera's whole schedule: a plain list (at most 64 entries — more than
+    // a day of quarter-hour slots could want), every one valid, or null.
+    public static function parseScheduleEntries($raw): ?array
+    {
+        if (!is_array($raw) || count($raw) > 64) {
+            return null;
+        }
+        $out = [];
+        foreach ($raw as $entry) {
+            $one = self::parseScheduleEntry($entry);
+            if ($one === null) {
+                return null;
+            }
+            $out[] = $one;
+        }
+        return $out;
+    }
+
+    // Checks a schedule POST for one camera and turns it into the relay URL and
+    // body. Returns ['ok' => true, 'url' => ..., 'body' => ..., 'camera' => id]
+    // or ['ok' => false, 'status' => 4xx, 'error' => ...].
+    public static function buildScheduleRequest(array $input, array $cameras): array
+    {
+        $camId = $input['cam'] ?? null;
+        if (!is_string($camId) || $camId === '') {
+            return ['ok' => false, 'status' => 400, 'error' => 'cam must name a camera'];
+        }
+        $camera = self::findCameraById($cameras, $camId);
+        if (!$camera) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Camera not found'];
+        }
+        if (!isset($input['entries']) || !is_array($input['entries'])) {
+            return ['ok' => false, 'status' => 400, 'error' => 'entries must be a list of { h, m, minutes }'];
+        }
+        $entries = self::parseScheduleEntries($input['entries']);
+        if ($entries === null) {
+            return ['ok' => false, 'status' => 400, 'error' => 'an entry needs h 0..23, m 0..59 and minutes 1..' . self::MAX_SWITCH_OFF_MINUTES . ' (whole numbers; a window without an end would leave the camera OFF forever)'];
+        }
+        return [
+            'ok' => true,
+            'url' => rtrim($camera['url'], '/') . '/recording/schedule/camera/' . rawurlencode($camera['id']),
+            'body' => ['entries' => $entries],
+            'camera' => (string) $camera['id'],
+            'entries' => $entries,
+        ];
+    }
+
     // Who is acting, for the relay's log: "<dashboard user>@<their address>",
     // reduced to harmless characters (it goes into an HTTP header and a log line).
     public static function buildActor(string $user, string $remoteAddr): string
@@ -922,6 +1017,8 @@ class CamLogic
              'Recording OFF time (minutes)', 'How long the dashboard\'s recording OFF buttons keep recording switched off before it switches itself back ON. 0 or -1 = off until you press ON.'),
             self::intField('slideshow_seconds', 'Dashboard',
              'Slideshow time per camera (seconds)', 'How long the SLIDESHOW on the simple view page shows one camera before it moves on to the next. A camera that starts recording, or whose person detector sees motion, is shown at once.'),
+            ['key' => 'timezone', 'type' => 'string', 'group' => 'Dashboard', 'restart' => false, 'scope' => 'dashboard',
+             'label' => 'Timezone', 'help' => 'The zone the footage lists show the recording times in (a zone name like Europe/Budapest, see the IANA list). Empty, the default, shows the names exactly as the relay wrote them (UTC). Display only: the files themselves keep their names, and a change takes effect at once.'],
         ];
     }
 
@@ -991,6 +1088,23 @@ class CamLogic
         return self::intSetting($config, 'slideshow_seconds');
     }
 
+    // Is this a zone name the conversion can use? Only real IANA identifiers (with UTC) count — the same
+    // list the browser's own converter accepts, so a zone the settings save agrees to is one the lists
+    // can actually show.
+    public static function isValidTimezone(string $zone): bool
+    {
+        return in_array($zone, DateTimeZone::listIdentifiers(), true);
+    }
+
+    // The timezone setting as it is in effect: the configured IANA zone, or '' when it is unset — and
+    // also '' when a hand-edited config.php carries something no zone matches (a bad value must never
+    // break a page; the lists then show the names as the relay wrote them, exactly as when unset).
+    public static function timezoneSetting(array $config): string
+    {
+        $v = $config['timezone'] ?? '';
+        return is_string($v) && $v !== '' && self::isValidTimezone($v) ? $v : '';
+    }
+
     public static function isDashboardKey(string $key): bool
     {
         foreach (self::dashboardFields() as $f) {
@@ -1052,7 +1166,7 @@ class CamLogic
     // program's folder, firmware served from /etc, the on/off state file overwritten, a model file that
     // is not one. These are changed on the Pi itself: config.js or the relay's environment (MANUAL.md).
     // The one exception is apacheErrorLog (F-30): a confined read-path, offered on the settings page.
-    const RELAY_PATH_SETTING_KEYS = ['logFile', 'deviceSettingsDir', 'firmwareDir', 'soundsDir', 'switchFile', 'personScanModel'];
+    const RELAY_PATH_SETTING_KEYS = ['logFile', 'deviceSettingsDir', 'firmwareDir', 'soundsDir', 'switchFile', 'scheduleFile', 'personScanModel'];
 
     // The relay's LOCKED settings (F-29 T6a): they decide which program the relay RUNS (the person
     // detector's python and script, the sound player), so they are SHOWN read-only on the page and
@@ -1300,6 +1414,16 @@ class CamLogic
                 }
                 if ((int) $value !== self::intSetting($current, $key)) {
                     $changes[$key] = (int) $value;
+                }
+            } elseif ($key === 'timezone') {
+                // Empty is the unset default and always fine; anything else must be a real zone name,
+                // so a typo can never sit in config.php looking like a setting that does something.
+                $v = trim($value);
+                if ($v !== '' && !self::isValidTimezone($v)) {
+                    return ['ok' => false, 'error' => 'timezone must be a zone name like Europe/Budapest (see the IANA list), or empty to show the names as recorded'];
+                }
+                if ($v !== self::timezoneSetting($current)) {
+                    $changes[$key] = $v;
                 }
             } else {
                 return ['ok' => false, 'error' => 'unknown dashboard setting: ' . $key];

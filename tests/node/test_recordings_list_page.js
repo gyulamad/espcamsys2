@@ -611,6 +611,50 @@ async function main() {
     check('looking at a picture changes nothing on the server', server.posts().length === 0);
   }
 
+  // ── the timezone setting: what the rows show ──
+  {
+    const T1 = name('cam1', '2026-10-23T09:35:22.123Z');   // 11:35 in Budapest (summer, +02:00)
+    const T2 = name('cam2', '2026-10-01T10:00:00.000Z');   // 12:00 in Budapest
+    const X = name('cam1', '2026-09-01T10:00:00.000Z');    // 12:00 in Budapest
+    const server = fakeServer({ cam1: [{ filename: T1, sizeBytes: 10, seen: true }], cam2: [{ filename: T2, sizeBytes: 10, seen: true }] },
+      { archiveFiles: { cam1: [{ filename: X, sizeBytes: 5 }] } });
+    const { doc, panel, view, events } = build(server, { cams: ['cam1', 'cam2'] });
+    const savedZone = list.TIMEZONE;
+    try {
+      list.TIMEZONE = '';   // unset: the rows name the clips exactly as the relay wrote them
+      await view.refresh();
+      check('with the timezone unset the rows show the plain recording names', same(names(panel), [T1, T2]), show(names(panel)));
+      check('…and the ticks carry the real file name', panel.querySelector('.files-select').value === T1);
+
+      list.TIMEZONE = 'Europe/Budapest';
+      await view.refresh();
+      check('with the timezone set the rows show the recording time in that zone, the zone kept in the name',
+        same(names(panel), ['cam1_2026-10-23T11-35-22-123+02-00.mp4', 'cam2_2026-10-01T12-00-00-000+02-00.mp4']), show(names(panel)));
+      check('…while the ticks and the row ids still carry the real file name',
+        panel.querySelector('.files-select').value === T1 && !!byId(doc, `row-cam1-${T1}`));
+
+      // a delete asks about the name the user sees, and still deletes the real file
+      const postsBefore = server.posts().length;
+      byId(doc, `row-cam1-${T1}`).querySelectorAll('.cam-btn')[2].click();
+      await new Promise((r) => setTimeout(r, 5));
+      check('a delete asks about the shown name and deletes the real file',
+        same(events.confirms.slice(-1), ['Delete cam1_2026-10-23T11-35-22-123+02-00.mp4? This cannot be undone.'])
+        && server.posts().length === postsBefore + 1 && server.posts()[server.posts().length - 1].query === `?cam=cam1&delete=${encodeURIComponent(T1)}`
+        && server.clips.cam1.length === 0, show([events.confirms, server.posts()]));
+
+      byId(doc, 'files-browse-archive-all').click();
+      await new Promise((r) => setTimeout(r, 5));
+      check('the archive rows show the converted name too, under the same zone',
+        same(inArchive(panel, '.files-name').map((e) => e.text()), ['cam1_2026-09-01T12-00-00-000+02-00.mp4']), show(inArchive(panel, '.files-name').map((e) => e.text())));
+
+      list.TIMEZONE = 'Mars/Olympus';
+      await view.refresh();
+      check('a zone the browser does not know falls back to the plain names (the list and the archive)', same(names(panel), [X, T2]), show(names(panel)));
+    } finally {
+      list.TIMEZONE = savedZone;
+    }
+  }
+
   finished = true;
   console.log(`\n${passCount} passed, ${failCount} failed`);
   process.exitCode = failCount === 0 ? 0 : 1;

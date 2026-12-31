@@ -634,7 +634,7 @@ $areaRule = (require __DIR__ . '/lib/device_schema.php')['detector']['rules']['m
 </footer>
 
 <script src="js/busy.js"></script>
-<?= CamLayout::recordingsListScript() ?>
+<?= CamLayout::recordingsListScript(CamLogic::timezoneSetting($config)) ?>
 <script src="js/toast.js"></script>
 <script src="js/screen-keeper.js"></script>
 <script>if (window.CamScreenKeeper) CamScreenKeeper.create().keepAwake();   // live pictures: the device screen must not go dark</script>
@@ -977,8 +977,17 @@ $areaRule = (require __DIR__ . '/lib/device_schema.php')['detector']['rules']['m
         const n = data.affected.length;
         // A single camera's message names it (the toast does not sit on that camera's card any more).
         const what = scope === 'all' ? `${n} camera${n === 1 ? '' : 's'}` : cameraNameOf(id);
-        toast(action === 'on' ? `Recording is ON for ${what}`
-          : (data.forever ? `Recording is OFF for ${what} until switched ON` : `Recording is OFF for ${what} for ${data.minutes} min`), 'ok');
+        if (action === 'on') {
+          // Pressing ON by hand also cancels the scheduler's running OFF window for today (the relay
+          // answers which cameras had one cancelled) — the popup must say so, or the person would
+          // wonder why the camera is not switched OFF again by the schedule they set.
+          const cancelled = Array.isArray(data.cancelledWindows) ? data.cancelledWindows : [];
+          const wasScheduled = scope === 'all' ? cancelled.length > 0 : cancelled.includes(id);
+          toast(wasScheduled ? `Recording is ON for ${what} — the scheduled OFF period was cancelled (the scheduler leaves it ON until its next window)`
+            : `Recording is ON for ${what}`, 'ok');
+        } else {
+          toast(data.forever ? `Recording is OFF for ${what} until switched ON` : `Recording is OFF for ${what} for ${data.minutes} min`, 'ok');
+        }
         pollAllStatuses(); // a recording that was running has just been stopped: pick that up now
       } else {
         let msg = (data && data.error) || `Request failed (HTTP ${res.status})`;
