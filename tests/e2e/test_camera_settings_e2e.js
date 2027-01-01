@@ -155,7 +155,9 @@ async function main() {
       JSON.stringify(g0.json.linked));
     const early = await dash('POST', api, { body: { values: { LOG_HEARTBEAT: '900' } } });
     check('a change before the first report is refused with the reason (nothing to check it against)', early.status === 409 && /not reported/.test(early.json.error), early.text);
-    check('nothing was queued', (await board.ask()).status === 404);
+    const resync0 = await board.ask();
+    check('nothing was queued — a board that never reported is offered the resync ask instead (RELAY_RESYNC=1, rev 0)',
+      resync0.status === 200 && resync0.text === '0\nRELAY_RESYNC=1\n', JSON.stringify(resync0.text));
 
     // ── the board reports ──
     check('a malformed report is refused', (await board.req('POST', 'report', 'garbage')).status === 400);
@@ -203,7 +205,9 @@ async function main() {
     const got = await board.ask();
     const [rev1, line1] = got.text.split('\n');
     check('the board asks and gets "<number>\\n<line>"', got.status === 200 && /^\d+$/.test(rev1) && line1 === 'LOG_HEARTBEAT=900;LOG_ECHO=0', JSON.stringify(got.text));
-    check('another camera is not offered this change', (await http(RELAY_PORT, 'GET', '/device-settings/recorder/cam-b/change', { headers: { 'X-Api-Key': CAM_KEY } })).status === 404);
+    const other = await http(RELAY_PORT, 'GET', '/device-settings/recorder/cam-b/change', { headers: { 'X-Api-Key': CAM_KEY } });
+    check('another camera is not offered this change (cam-b never reported: it gets the resync ask, not this line)',
+      other.status === 200 && other.text === '0\nRELAY_RESYNC=1\n', JSON.stringify(other.text));
     check('asking again offers it again until it is answered', (await board.ask()).text === got.text);
 
     check('the board answers: applied', (await board.report(rev1, 'applied', 'changed: LOG_HEARTBEAT, LOG_ECHO', REPORT.replace('LOG_HEARTBEAT=600', 'LOG_HEARTBEAT=900').replace('LOG_ECHO=1', 'LOG_ECHO=0'))).status === 200);
@@ -335,7 +339,9 @@ async function main() {
     check('(a change is waiting for cam-c)', (await http(RELAY_PORT, 'GET', '/device-settings/recorder/cam-c/change', { headers: { 'X-Api-Key': CAM_KEY } })).status === 200);
     const rem = await admin({ action: 'remove', id: 'cam-c' });
     check('a camera can be removed from the dashboard', rem.status === 200 && rem.json.cameras.map((c) => c.id).join() === 'cam-a,cam-b' && !/cam-c/.test(cfg()), rem.text);
-    check('removing a camera withdraws a change still waiting for it', (await http(RELAY_PORT, 'GET', '/device-settings/recorder/cam-c/change', { headers: { 'X-Api-Key': CAM_KEY } })).status === 404);
+    const withdrawn = await http(RELAY_PORT, 'GET', '/device-settings/recorder/cam-c/change', { headers: { 'X-Api-Key': CAM_KEY } });
+    check('removing a camera withdraws a change still waiting for it (the ask answers the resync offer, not the withdrawn line)',
+      withdrawn.status === 200 && withdrawn.text === '0\nRELAY_RESYNC=1\n', JSON.stringify(withdrawn.text));
     check('removing an unknown camera is refused', (await admin({ action: 'remove', id: 'cam-c' })).status === 400);
     check('its page is gone', (await dash('GET', 'camera-settings.php?cam=cam-c')).status === 404);
     check('the other cameras and the login are untouched', /cam-a/.test(cfg()) && /cam-b/.test(cfg()) && (await dash('GET', api)).status === 200);

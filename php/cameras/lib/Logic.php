@@ -1017,7 +1017,7 @@ class CamLogic
              'Recording OFF time (minutes)', 'How long the dashboard\'s recording OFF buttons keep recording switched off before it switches itself back ON. 0 or -1 = off until you press ON.'),
             self::intField('slideshow_seconds', 'Dashboard',
              'Slideshow time per camera (seconds)', 'How long the SLIDESHOW on the simple view page shows one camera before it moves on to the next. A camera that starts recording, or whose person detector sees motion, is shown at once.'),
-            ['key' => 'timezone', 'type' => 'string', 'group' => 'Dashboard', 'restart' => false, 'scope' => 'dashboard',
+            ['key' => 'timezone', 'type' => 'string', 'group' => 'Dashboard', 'restart' => false, 'scope' => 'dashboard', 'default' => '',
              'label' => 'Timezone', 'help' => 'The zone the footage lists show the recording times in (a zone name like Europe/Budapest, see the IANA list). Empty, the default, shows the names exactly as the relay wrote them (UTC). Display only: the files themselves keep their names, and a change takes effect at once.'],
         ];
     }
