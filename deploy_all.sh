@@ -19,7 +19,11 @@
 #                     stage the settings on the relay (PUT /device-settings/<type>), from
 #                     Arduino/templates/recorder.txt (recorder) or person.txt (detector) — the files
 #                     you keep from your first flash; without the Wi-Fi, server, key and id lines.
-#                     A board that lacks a new setting then fills it in by itself after the update
+#                     A board that lacks a new setting then fills it in by itself after the update.
+#                     When the template file is MISSING, the type's settings and firmware are
+#                     skipped (the boards would boot into the missing-settings wait), the rest of
+#                     the deploy runs, and the run is not recorded as deployed (#218): create the
+#                     file and re-run with --all to finish the skipped parts
 #   4. a sketch changed
 #                     ./ota-deploy.sh <recorder|detector|all> --wait SECS: every camera of that
 #                     type is updated and watched; one that does not come back stops the deploy
@@ -71,6 +75,7 @@ cd "$ROOT_DIR" || exit 2
 CONF="${OTA_CONF:-$ROOT_DIR/ota.conf}"
 STATE_FILE="${DEPLOY_STATE_FILE:-$ROOT_DIR/.deployed-rev}"
 SETTINGS_DIR="${DEPLOY_SETTINGS_DIR:-$ROOT_DIR/Arduino/templates}"
+declare -A SETTINGS_SKIP=()                      # type -> the template file that is missing (skipped parts)
 RELAY_WAIT_SECONDS="${DEPLOY_RELAY_WAIT:-90}"   # how long the relay may take to come back
 RELAY_POLL_SECONDS="${DEPLOY_POLL_SECONDS:-2}"
 REMOTE="${DEPLOY_REMOTE:-origin}"
@@ -206,6 +211,10 @@ print_plan() {
     heading "Deploy plan"
     if [ "$ALL" = 1 ]; then echo "   everything (--all)"; else echo "   compared with ${BASE:0:12}, ${BASE_SOURCE}"; fi
     echo "   to deploy: $(plan_summary)"
+    local t
+    for t in $SKETCH_TYPES; do
+        [ -n "${SETTINGS_SKIP[$t]:-}" ] && echo "   $t settings + firmware: SKIPPED - ${SETTINGS_SKIP[$t]} is missing (a firmware that needs a new setting would boot into the missing-settings wait); put the file in place and re-run with --all to finish them"
+    done
     [ -n "$RELAY_FORCE_REASON" ] && echo "   $RELAY_FORCE_REASON"
     [ "$DRY_RUN" = 1 ] && echo "   DRY RUN: nothing will be changed"
     return 0
@@ -275,7 +284,7 @@ preflight() {
     if need_relay; then load_relay_conf; fi
     for t in $SKETCH_TYPES; do
         [ "${PLAN_SETTINGS[$t]:-0}" = 1 ] || continue
-        staged_line_for "$t" > /dev/null || usage_error "cannot stage the settings (see above): put your $t settings in $(settings_file_for "$t")"
+        staged_line_for "$t" > /dev/null || usage_error "cannot stage the settings (see above): fix $(settings_file_for "$t")"
     done
     return 0
 }
@@ -467,6 +476,36 @@ force_relay_for_stale_stamp() {
     return 0
 }
 
+# skipped_settings — true when a type's settings (and with them its firmware) were skipped
+# because the template file is missing.
+skipped_settings() {
+    local t
+    for t in $SKETCH_TYPES; do [ -n "${SETTINGS_SKIP[$t]:-}" ] && return 0; done
+    return 1
+}
+
+# skip_unstageable_settings — a MISSING settings template no longer stops the deploy (#218):
+# nothing can be staged without it, and rolling the firmware anyway would send the boards into
+# the missing-settings wait at boot (they ask the relay for the staged line; nothing is staged),
+# so the type's settings AND its firmware are skipped. The dashboard and the relay are
+# independent of the templates and still deploy — a deploy that stopped here kept restarting a
+# relay that answers the dashboard's recording-schedule route with a bare 404. A run that
+# skipped anything is NOT recorded as deployed (see main), so the next diff-based deploy picks
+# the skipped parts up again. A template that EXISTS but is not usable stays a hard stop
+# (preflight): staging it would stage something wrong.
+skip_unstageable_settings() {
+    local t file
+    for t in $SKETCH_TYPES; do
+        [ "${PLAN_SETTINGS[$t]:-0}" = 1 ] || continue
+        file="$(settings_file_for "$t")"
+        [ -f "$file" ] && continue
+        SETTINGS_SKIP[$t]="$file"
+        PLAN_SETTINGS[$t]=0
+        PLAN_SKETCH[$t]=0
+    done
+    return 0
+}
+
 step_relay() {
     local code dest
     [ "$PLAN_RELAY" = 1 ] || return 0
@@ -504,8 +543,14 @@ main() {
     resolve_baseline
     load_plan
     force_relay_for_stale_stamp
+    skip_unstageable_settings
     print_plan
     if plan_is_empty; then
+        if skipped_settings; then
+            echo "   nothing to deploy this run - finish the skipped parts:"
+            echo "     put the settings template in place, then re-run: ./deploy_all.sh --all"
+            return 0                     # not recorded: the skipped parts must still go out
+        fi
         echo "   nothing to do"
         record_deployed
         return 0
@@ -518,6 +563,11 @@ main() {
     step_firmware || return 1
     step_relay    || return 1
     heading "Done"
+    if skipped_settings; then
+        echo "   the run is NOT recorded as deployed - finish the skipped parts:"
+        echo "     put the settings template in place, then re-run: ./deploy_all.sh --all"
+        return 0
+    fi
     record_deployed
 }
 

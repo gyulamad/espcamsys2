@@ -6,7 +6,10 @@
 #     firmware -> relay, and the relay is never restarted after a failed firmware update
 #   - the settings are staged BEFORE the firmware, without the Wi-Fi/key/id lines, and never as an empty
 #     body (which would remove what is staged)
-#   - a missing input is found before the first step runs; a failed step stops the deploy
+#   - a missing input is found before the first step runs; a failed step stops the deploy; a MISSING
+#     settings template instead skips that type's settings + firmware (#218: a firmware that needs a
+#     new setting would boot into the missing-settings wait) — the rest deploys, the run is not
+#     recorded, and an unusable template is still a hard stop
 #   - the control key never appears on a command line, and its file is private (600) — without the strict
 #     umask used for it leaking into the steps: deploy.sh, ota-deploy.sh and run_tests.sh run with the
 #     umask the caller has (077 made every NEW file of the web folder 600, unreadable by Apache)
@@ -342,13 +345,32 @@ FAILRUN npm
 reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"; commit_change php/cameras/index.php $REC/settings_schema.h
 mv "$SB/Arduino/templates/recorder.txt" "$TMP/recorder.txt.away"
 run_deploy
-[ $rc -eq 2 ] && [ ! -s "$LOG" ] && has "$OUT" "recorder.txt"; check "settings template missing: exit 2 before anything ran (not even deploy.sh)" $?
+[ $rc -eq 0 ] && called "$LOG" deploy.sh && ! called "$LOG" ota-deploy.sh && hasnt "$LOG" "PUT" \
+    && has "$OUT" "recorder.txt" && has "$OUT" "SKIPPED" && has "$OUT" "--all" \
+    && [ "$(deployed_rev)" = "$BASE_REV" ]
+check "settings template missing: that type's settings + firmware are skipped, the rest deploys, not recorded (#218)" $?
+run_deploy --dry-run
+[ $rc -eq 0 ] && [ ! -s "$LOG" ] && has "$OUT" "SKIPPED" && has "$OUT" "recorder.txt"
+check "settings template missing: --dry-run prints the skip, runs nothing" $?
+reset_to_base; echo "$BASE_REV" > "$SB/.deployed-rev"; commit_change $REC/settings_schema.h
+run_deploy
+[ $rc -eq 0 ] && [ ! -s "$LOG" ] && has "$OUT" "nothing to deploy this run" && [ "$(deployed_rev)" = "$BASE_REV" ]
+check "only the skipped parts were planned: nothing runs, nothing is recorded" $?
 printf 'A=1\nB=2\n' > "$SB/Arduino/templates/recorder.txt"
 run_deploy
 [ $rc -eq 2 ] && [ ! -s "$LOG" ] && has "$OUT" "ONE line"; check "settings template of two lines: exit 2 before anything ran" $?
 printf 'WIFI=a:b;API_KEY=k\n' > "$SB/Arduino/templates/recorder.txt"
 run_deploy
 [ $rc -eq 0 ] && hasnt "$LOG" "curl PUT" && has "$OUT" "nothing to stage"; check "nothing but per-board settings: nothing is staged (an empty body would delete the staged line)" $?
+mv "$TMP/recorder.txt.away" "$SB/Arduino/templates/recorder.txt"
+reset_to_base
+mv "$SB/Arduino/templates/recorder.txt" "$TMP/recorder.txt.away"
+run_deploy --all
+[ $rc -eq 0 ] && called "$LOG" deploy.sh && called "$LOG" ota-deploy.sh && has "$LOG" "ota-deploy.sh detector" \
+    && hasnt "$LOG" "ota-deploy.sh recorder" && hasnt "$LOG" "device-settings/recorder" \
+    && has "$LOG" "device-settings/detector" && has "$OUT" "recorder.txt" \
+    && [ ! -f "$SB/.deployed-rev" ]
+check "--all with the recorder template missing: the detector rolls, the recorder's settings + firmware are skipped, not recorded" $?
 mv "$TMP/recorder.txt.away" "$SB/Arduino/templates/recorder.txt"
 fresh_with php/cameras/index.php $REC/settings_schema.h
 mv "$SB/ota.conf" "$TMP/ota.conf.away"
